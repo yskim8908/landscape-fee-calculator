@@ -3,7 +3,7 @@
 // 그대로 포팅한 것 — 수치·공식은 그 파일과 1:1로 대응한다.
 // 데이터(품셈 기준표·노임단가·보험요율)는 처음엔 구글시트 CSV에서 받아왔으나, 그건 개인 시트라
 // 전문성·접근통제 면에서 적절치 않다는 판단으로 Firestore 컬렉션으로 옮겼다(2026-11-05):
-// pumsem_environment_criteria / pumsem_wage_rates / pumsem_insurance_rates — 값 수정은
+// pumsem_environment_criteria / pumsem_wage_rates — 값 수정은
 // Firebase 콘솔에서 문서를 직접 고치면 된다. 계산 로직 자체는 db를 인자로만 받고 firebase-admin을
 // 직접 require하지 않는다(테스트·재사용을 쉽게 하려는 원래 의도를 유지).
 
@@ -40,11 +40,6 @@ async function fetchWageByGrade(db) {
 async function fetchWageTableRows(db) {
   const snap = await db.collection("pumsem_wage_rates").orderBy("order").get();
   return snap.docs.map((d) => ({ 직종명: d.id, ...d.data() }));
-}
-
-async function fetchInsuranceRows(db) {
-  const snap = await db.collection("pumsem_insurance_rates").orderBy("order").get();
-  return snap.docs.map((d) => ({ 공사종류: d.id, ...d.data() }));
 }
 
 function round2(x) {
@@ -159,7 +154,6 @@ module.exports = {
   fetchCriteriaRows,
   fetchWageByGrade,
   fetchWageTableRows,
-  fetchInsuranceRows,
   computeCriteriaResult,
   computeLaborCost,
   computeStatement,
