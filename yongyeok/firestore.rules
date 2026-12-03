@@ -1,0 +1,11 @@
+rules_version = '2';
+
+// 품셈 데이터(pumsem_*)는 Cloud Functions(Admin SDK)로만 읽고, 클라이언트는 전혀 접근하지 않는다
+// (수정은 Firebase 콘솔에서 직접) — 그래서 전부 기본 거부로 둔다.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

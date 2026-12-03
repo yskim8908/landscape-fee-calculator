@@ -1,0 +1,23 @@
+# Node
+node_modules/
+npm-debug.log*
+
+# Firebase
+.firebase/
+firebase-debug.log
+firebase-debug.*.log
+.runtimeconfig.json
+
+# yongyeok/web-yongyeok는 web-yongyeok/를 가리키는 디렉터리 정션(로컬 배포용) — 내용이 완전히
+# 같은 폴더를 git이 또 커밋하면 저장소가 두 배로 부풀어서 제외한다. 로컬에서 배포하려면
+# `New-Item -ItemType Junction -Path yongyeok/web-yongyeok -Target web-yongyeok`로 재생성.
+yongyeok/web-yongyeok/
+
+# Env / secrets
+.env
+.env.*
+*serviceAccount*.json
+
+# OS
+.DS_Store
+Thumbs.db

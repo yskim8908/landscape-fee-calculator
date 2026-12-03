@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="ko">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>WorkBridge - 산출내역서·과업지시서 자동 작성</title>
+    <meta name="description" content="용역명·대상지·면적만 답하면 엔지니어링 기술용역의 산출내역서(xlsx)와 과업지시서(hwpx)를 만들어 주는 WorkBridge.">
+    <meta property="og:title" content="WorkBridge - 산출내역서·과업지시서 자동 작성">
+    <meta property="og:description" content="용역명·대상지·면적만 답하면 엔지니어링 기술용역의 산출내역서(xlsx)와 과업지시서(hwpx)를 만들어 주는 WorkBridge.">
+    <meta property="og:image" content="img/logo/og.png">
+    <meta property="og:type" content="website">
+    <meta property="og:locale" content="ko_KR">
+    <link rel="icon" href="img/logo/icon-32.png" type="image/png">
+    <link rel="apple-touch-icon" href="img/logo/icon-192.png">
+    <link rel="stylesheet" as="style" crossorigin
+        href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.css">
+    <link rel="stylesheet" href="css/style.css">
+</head>
+
+<body class="landing-body">
+
+    <!-- 헤더 -->
+    <header class="landing-header">
+        <div class="landing-header-inner">
+            <a href="index.html" class="landing-brand">
+                <img src="img/logo/horizontal.png" alt="WorkBridge" class="landing-brand-logo">
+            </a>
+            <nav class="landing-nav">
+                <a href="#how">작동 방식</a>
+                <a href="#why">믿고 쓰는 이유</a>
+                <a href="#faq">FAQ</a>
+                <a href="notice.html">공지사항</a>
+                <a href="contact.html">문의</a>
+            </nav>
+            <div class="landing-header-actions">
+                <a href="login.html" class="btn btn-secondary">로그인</a>
+                <a href="login.html" class="btn btn-primary">무료로 시작하기</a>
+            </div>
+        </div>
+    </header>
+
+    <!-- 히어로 -->
+    <section class="landing-hero">
+        <div class="landing-hero-inner">
+            <div>
+                <span class="badge badge-primary landing-hero-badge">엔지니어링용역 발주 도우미</span>
+                <h1>일주일 걸릴 작업을 <span class="landing-hero-accent">하루</span>에</h1>
+                <p class="landing-hero-sub">AI가 대화로 산출내역서와 과업지시서를 만들어 드립니다</p>
+                <p class="landing-hero-lede">용역명·대상지·면적만 답해 주세요. 나머지는 공식 품셈 기준으로 AI가
+                    완성합니다.</p>
+                <div class="landing-hero-actions">
+                    <a href="login.html" class="btn btn-primary landing-hero-cta">무료로 시작하기</a>
+                </div>
+            </div>
+            <div class="landing-hero-visual">
+                <div class="card landing-hero-mock">
+                    <div class="landing-hero-mock-bar">
+                        <span class="landing-hero-mock-dot"></span>
+                        <span class="landing-hero-mock-dot"></span>
+                        <span class="landing-hero-mock-dot"></span>
+                        <span class="landing-hero-mock-label">문서 만들기 · 예시 화면</span>
+                    </div>
+                    <div class="landing-hero-mock-body">
+                        <p class="bubble system">용역명을 알려 주세요.</p>
+                        <p class="bubble user">OO천 하천정비 기본설계</p>
+                        <p class="bubble system">대상지 주소와 사업 면적(㎡)은요?</p>
+                        <p class="bubble user">OO시 OO동 일원, 48,000㎡</p>
+                    </div>
+                    <div class="landing-hero-mock-table">
+                        <p class="landing-hero-mock-table-title">산출내역서 미리보기</p>
+                        <div class="landing-hero-mock-row"><span>직접인건비</span><span>12,400,000</span></div>
+                        <div class="landing-hero-mock-row"><span>제경비</span><span>13,640,000</span></div>
+                        <div class="landing-hero-mock-row"><span>기술료</span><span>5,208,000</span></div>
+                        <div class="landing-hero-mock-row"><span>합계(부가세 포함)</span><span>34,372,800</span></div>
+                    </div>
+                    <div class="landing-hero-mock-files">
+                        <span class="landing-file-chip"><span class="tag xlsx">XLSX</span>산출내역서</span>
+                        <span class="landing-file-chip"><span class="tag hwpx">HWPX</span>과업지시서</span>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- 소개 영상 -->
+    <section class="landing-video" id="video">
+        <div class="landing-section-inner landing-video-grid">
+            <div>
+                <span class="badge"
+                    style="background: rgba(42, 157, 143, .15); color: var(--accent-teal);">소개 영상</span>
+                <h2 class="landing-section-title" style="text-align: left; margin-top: 14px;">WorkBridge는 어떤
+                    서비스인가요?</h2>
+                <p class="landing-section-lede" style="text-align: left;">엔지니어링 기술용역의 산출내역서와 과업지시서를 AI와 함께
+                    만드는 서비스입니다. 어떤 일을 하고 누구에게 도움이 되는지 짧게 소개합니다.</p>
+                <a href="https://youtu.be/qAtJNa1tfzM" target="_blank" rel="noopener"
+                    class="landing-video-link">유튜브에서 보기 →</a>
+            </div>
+            <div class="landing-video-frame">
+                <iframe src="https://www.youtube.com/embed/qAtJNa1tfzM" title="WorkBridge 서비스 소개 영상" loading="lazy"
+                    allowfullscreen
+                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                    referrerpolicy="strict-origin-when-cross-origin"></iframe>
+            </div>
+        </div>
+    </section>
+
+    <!-- 작성은 3단계 -->
+    <section class="landing-how" id="how">
+        <div class="landing-section-inner">
+            <h2 class="landing-section-title">작성은 3단계</h2>
+            <p class="landing-section-lede">용역명 몇 가지만 답하면 됩니다.</p>
+            <div class="landing-steps">
+                <div class="landing-step">
+                    <div class="landing-step-num">1</div>
+                    <h3>대화로 답하기</h3>
+                    <p class="card-desc">용역명, 대상지, 사업 규모, 기간, 수행 항목을 AI가 하나씩 묻습니다. 선택지는 버튼으로 눌러 답할 수
+                        있습니다.</p>
+                </div>
+                <div class="landing-step">
+                    <div class="landing-step-num">2</div>
+                    <h3>결과 미리보기</h3>
+                    <p class="card-desc">산출내역서 표와 과업지시서 본문을 화면에서 먼저 확인합니다. 규모나 조건을 바꾸면 다시 계산됩니다.</p>
+                </div>
+                <div class="landing-step">
+                    <div class="landing-step-num">3</div>
+                    <h3>엑셀·한글 다운로드</h3>
+                    <p class="card-desc">엑셀(xlsx)과 한글(hwpx) 파일을 내려받아 내부 결재에 쓰세요. 작성한 문서는 내 문서에
+                        남습니다.</p>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- 믿고 쓰는 이유 -->
+    <section class="landing-features" id="why">
+        <div class="landing-section-inner">
+            <h2 class="landing-section-title">믿고 쓰는 이유</h2>
+            <p class="landing-section-lede">공식 기준과 살아있는 수식으로 만듭니다.</p>
+            <div class="landing-feature-grid is-2col">
+                <div class="card landing-feature-card">
+                    <div class="landing-feature-icon" style="font-size: 20px;">📐</div>
+                    <h3>공식 품셈과 대가 기준 적용</h3>
+                    <p class="card-desc">직접인건비·제경비·기술료를 엔지니어링사업대가 기준과 공식 품셈 구조에 따라 계산하고, 적용한 기준
+                        버전을 파일에 적습니다.</p>
+                </div>
+                <div class="card landing-feature-card">
+                    <div class="landing-feature-icon" style="font-size: 20px;">📊</div>
+                    <h3>수식이 살아 있는 엑셀</h3>
+                    <p class="card-desc">값만 붙은 표가 아닙니다. 수량이나 단가를 고치면 합계가 자동으로 바뀌어 내부 협의 중에도 바로 수정할
+                        수 있습니다.</p>
+                </div>
+                <div class="card landing-feature-card">
+                    <div class="landing-feature-icon" style="font-size: 20px;">📄</div>
+                    <h3>공공기관 서식에 맞춘 한글 과업지시서</h3>
+                    <p class="card-desc">과업 개요·범위·내용·기간·성과품·준수사항을 갖춘 한글(hwpx) 문서로 받아 기관 양식에 맞춰 바로
+                        다듬을 수 있습니다.</p>
+                </div>
+                <div class="card landing-feature-card">
+                    <div class="landing-feature-icon" style="font-size: 20px;">🗂️</div>
+                    <h3>엔지니어링용역 전반의 기본 틀</h3>
+                    <p class="card-desc">환경영향평가·설계·조사·감리 등 용역 분야에 맞는 기본 틀로 시작하고, 분야별 틀은 계속 늘려
+                        갑니다.</p>
+                    <div class="badge-row">
+                        <span class="badge badge-primary">환경영향평가</span>
+                        <span class="badge badge-primary">설계</span>
+                        <span class="badge badge-primary">측량</span>
+                        <span class="badge badge-primary">조사</span>
+                        <span class="badge badge-primary">감리</span>
+                    </div>
+                </div>
+            </div>
+            <p style="margin-top: 28px; text-align: center; font-size: 13px; color: var(--ink-faint);">산출
+                결과는 참고용입니다. 최종 내용은 발주처 검토가 필요합니다.</p>
+        </div>
+    </section>
+
+    <!-- FAQ -->
+    <section class="landing-faq" id="faq">
+        <div class="landing-section-inner">
+            <h2 class="landing-section-title">자주 묻는 질문</h2>
+            <p class="landing-section-lede">그 밖의 문의는 help@example.com 으로 보내 주세요.</p>
+            <div class="landing-faq-list">
+                <details class="landing-faq-item" open>
+                    <summary>
+                        <h3>어떤 용역을 지원하나요?</h3>
+                        <span class="faq-icon">+</span>
+                    </summary>
+                    <p class="card-desc">엔지니어링용역 전반을 지원합니다. 용역 유형별 기본 틀은 계속 늘려 가고 있습니다.</p>
+                </details>
+                <details class="landing-faq-item">
+                    <summary>
+                        <h3>기준 단가는 어디서 가져오나요?</h3>
+                        <span class="faq-icon">+</span>
+                    </summary>
+                    <p class="card-desc">공표된 기준을 사용하고, 적용한 기준 버전을 파일 안에 적어 둡니다. 개정 내용은 확인되는 대로
+                        반영합니다.</p>
+                </details>
+                <details class="landing-faq-item">
+                    <summary>
+                        <h3>파일을 수정할 수 있나요?</h3>
+                        <span class="faq-icon">+</span>
+                    </summary>
+                    <p class="card-desc">네. 엑셀은 수식이 살아 있어 수량·단가를 고치면 합계가 바뀌고, 한글 파일도 그대로 열어 고칠 수
+                        있습니다.</p>
+                </details>
+                <details class="landing-faq-item">
+                    <summary>
+                        <h3>입력한 내용은 안전한가요?</h3>
+                        <span class="faq-icon">+</span>
+                    </summary>
+                    <p class="card-desc">입력 내용과 만든 문서는 본인 계정에만 저장되고, 내 문서에서 본인만 볼 수 있습니다.</p>
+                </details>
+            </div>
+        </div>
+    </section>
+
+    <!-- 최종 CTA -->
+    <section class="landing-cta">
+        <div class="landing-cta-inner">
+            <h2>지금 첫 문서를 만들어 보세요</h2>
+            <p class="landing-section-lede">가입은 무료입니다. 질문에 답하고 파일을 내려받는 데까지 몇 분이면 됩니다.</p>
+            <a href="login.html" class="btn btn-primary landing-hero-cta">무료로 시작하기</a>
+        </div>
+    </section>
+
+    <!-- 푸터 -->
+    <footer class="landing-footer">
+        <div class="landing-footer-inner">
+            <div class="landing-footer-main">
+                <img src="img/logo/horizontal.png" alt="WorkBridge" class="landing-footer-logo">
+                <div class="landing-footer-info">
+                    <p>엔지니어링용역 산출내역서·과업지시서 자동 작성</p>
+                    <!-- 사업자 정보는 예시입니다. 사업자 등록 완료 후 실제 정보로 교체하세요. -->
+                    <p>상호 WorkBridge · 대표 홍길동 · 사업자등록번호 111-11-11111</p>
+                    <p>이메일 help@example.com</p>
+                    <p>산출 결과는 참고용이며 최종 책임은 발주처에 있습니다.</p>
+                    <p>© 2026 WorkBridge</p>
+                </div>
+            </div>
+            <div class="landing-footer-links">
+                <a href="notice.html">공지사항</a>
+                <span class="landing-footer-divider">|</span>
+                <a href="contact.html">문의사항</a>
+                <span class="landing-footer-divider">|</span>
+                <a href="terms.html">이용약관</a>
+                <span class="landing-footer-divider">|</span>
+                <a href="privacy.html">개인정보처리방침</a>
+            </div>
+        </div>
+    </footer>
+
+</body>
+
+</html>

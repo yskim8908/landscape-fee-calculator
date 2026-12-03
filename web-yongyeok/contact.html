@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="ko">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>문의사항 - 워크브릿지</title>
+    <meta name="description" content="워크브릿지 서비스 이용, 산출내역서·과업지시서 작성, 오류 신고 등 문의를 남겨 주세요.">
+    <link rel="icon" href="img/logo/icon-32.png" type="image/png">
+    <link rel="apple-touch-icon" href="img/logo/icon-192.png">
+    <link rel="stylesheet" as="style" crossorigin
+        href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.css">
+    <link rel="stylesheet" href="css/style.css">
+</head>
+
+<body class="landing-body">
+
+    <header class="landing-header">
+        <div class="landing-header-inner">
+            <a href="index.html" class="landing-brand">
+                <img src="img/logo/horizontal.png" alt="WorkBridge" class="landing-brand-logo">
+            </a>
+            <nav class="landing-nav">
+                <a href="index.html#how">작동 방식</a>
+                <a href="index.html#why">믿고 쓰는 이유</a>
+                <a href="index.html#faq">FAQ</a>
+                <a href="notice.html">공지사항</a>
+                <a href="contact.html">문의</a>
+            </nav>
+            <div class="landing-header-actions">
+                <a href="login.html" class="btn btn-secondary">로그인</a>
+                <a href="login.html" class="btn btn-primary">무료로 시작하기</a>
+            </div>
+        </div>
+    </header>
+
+    <section class="landing-legal">
+        <div class="landing-legal-inner is-wide">
+            <span class="badge" style="background: rgba(42, 157, 143, .15); color: var(--accent-teal);">문의사항</span>
+            <h1 class="landing-legal-title">궁금한 점을 남겨 주세요</h1>
+            <p class="card-desc" style="margin: -8px 0 20px;">서비스 이용, 산출내역서·과업지시서 작성, 오류 신고까지 아래
+                양식을 보내시면 이메일 프로그램이 열립니다. 내용을 확인한 뒤 남겨 주신 연락처로 답변드립니다.</p>
+            <div class="card landing-legal-card">
+                <form id="contactForm" class="contact-form-grid">
+                    <div class="field">
+                        <label>이름 *</label>
+                        <input type="text" id="cName" class="input" required>
+                    </div>
+                    <div class="field">
+                        <label>연락처 *</label>
+                        <input type="tel" id="cPhone" class="input" required>
+                    </div>
+                    <div class="field is-full">
+                        <label>이메일</label>
+                        <input type="email" id="cEmail" class="input">
+                    </div>
+                    <div class="field is-full">
+                        <label>문의 유형</label>
+                        <select id="cType" class="input">
+                            <option>서비스 이용</option>
+                            <option>산출내역서</option>
+                            <option>과업지시서</option>
+                            <option>오류 신고</option>
+                            <option>기타</option>
+                        </select>
+                    </div>
+                    <div class="field is-full">
+                        <label>문의 내용 *</label>
+                        <textarea id="cMessage" class="input" required></textarea>
+                    </div>
+                    <div class="field is-full" style="margin-bottom: 0;">
+                        <button type="submit" class="btn btn-primary">문의 접수하기</button>
+                        <p class="contact-form-note">버튼을 누르면 입력하신 내용을 담아 이메일 프로그램이 열립니다. 사이트
+                            서버에는 내용이 저장되지 않습니다.</p>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </section>
+
+    <footer class="landing-footer">
+        <div class="landing-footer-inner">
+            <div class="landing-footer-main">
+                <img src="img/logo/horizontal.png" alt="WorkBridge" class="landing-footer-logo">
+                <div class="landing-footer-info">
+                    <p>엔지니어링용역 산출내역서·과업지시서 자동 작성</p>
+                    <p>상호 WorkBridge · 대표 홍길동 · 사업자등록번호 111-11-11111</p>
+                    <p>이메일 help@example.com</p>
+                    <p>© 2026 WorkBridge</p>
+                </div>
+            </div>
+            <div class="landing-footer-links">
+                <a href="notice.html">공지사항</a>
+                <span class="landing-footer-divider">|</span>
+                <a href="contact.html">문의사항</a>
+                <span class="landing-footer-divider">|</span>
+                <a href="terms.html">이용약관</a>
+                <span class="landing-footer-divider">|</span>
+                <a href="privacy.html">개인정보처리방침</a>
+            </div>
+        </div>
+    </footer>
+
+    <script>
+        document.getElementById('contactForm').addEventListener('submit', (e) => {
+            e.preventDefault();
+            const name = document.getElementById('cName').value.trim();
+            const phone = document.getElementById('cPhone').value.trim();
+            const email = document.getElementById('cEmail').value.trim();
+            const type = document.getElementById('cType').value;
+            const message = document.getElementById('cMessage').value.trim();
+
+            const subject = `[워크브릿지 문의] ${type} - ${name}`;
+            const bodyLines = [
+                `이름: ${name}`,
+                `연락처: ${phone}`,
+                `이메일: ${email || '(미입력)'}`,
+                `문의 유형: ${type}`,
+                '',
+                '문의 내용:',
+                message
+            ];
+            const mailto = `mailto:help@example.com?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(bodyLines.join('\n'))}`;
+            window.location.href = mailto;
+        });
+    </script>
+
+</body>
+
+</html>
