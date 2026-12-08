@@ -38,6 +38,28 @@ function readWageNoticeImage() {
   return _wageNoticeImageCache;
 }
 
+// 품셈 기준표(투입인원수 산정기준 / 환산계수·보정계수) 근거 이미지 — 2026-12-08 §23에서
+// 라이브러리 폴더에 페이지별로 추출해둔 것을 바구니별 assets/로 옮겨와 그대로 읽는다.
+// variant가 있는 바구니(사후환경영향조사/설계안전성검토)는 assets/<variant>/<category>/,
+// 없는 바구니(환경/도로)는 assets/<category>/ 아래 1.png,2.png,... 순서로 저장돼 있다.
+const _criteriaImageCache = {};
+function readCriteriaImages(basketFolder, category, variant) {
+  const parts = variant ? [basketFolder, "assets", variant, category] : [basketFolder, "assets", category];
+  const dir = path.join(__dirname, "serviceBlueprint", ...parts);
+  if (_criteriaImageCache[dir]) return _criteriaImageCache[dir];
+  const files = fs.readdirSync(dir)
+    .filter((f) => f.endsWith(".png"))
+    .sort((a, b) => Number(path.basename(a, ".png")) - Number(path.basename(b, ".png")));
+  const buffers = files.map((f) => fs.readFileSync(path.join(dir, f)));
+  _criteriaImageCache[dir] = buffers;
+  return buffers;
+}
+
+// 이미 들어간 표 내용 바로 옆(인쇄 영역 밖)에서 이미지를 시작하기 위한 여유 열.
+function nextFreeCol(ws) {
+  return ((ws.lastColumn && ws.lastColumn.number) || 1) + 3;
+}
+
 // XML 텍스트 안에 값을 삽입할 때 특수문자가 태그로 오인되지 않도록 이스케이프
 function escapeXml(str) {
   return String(str)
@@ -554,9 +576,15 @@ async function buildEnvironmentExcel({
     items: excelLib.buildUnitPriceItems(unitPriceItemDefs, wageByGrade, ENV_SECTOR_COL),
   });
 
-  excelLib.buildLaborEstimateSheet(wb.addWorksheet("5.투입인원수 산정"), { GRADES: environmentCalc.GRADES, rows: envLaborRows });
+  const laborSheet = wb.addWorksheet("5.투입인원수 산정");
+  excelLib.buildLaborEstimateSheet(laborSheet, { GRADES: environmentCalc.GRADES, rows: envLaborRows });
+  excelLib.embedReferenceImages(wb, laborSheet, {
+    buffers: readCriteriaImages("environment", "투입인원수_산정기준"),
+    startCol: nextFreeCol(laborSheet), row: 0, width: 420, height: 594,
+  });
 
-  const factorSheetResult = excelLib.buildFactorSheet(wb.addWorksheet(FACTOR_SHEET), {
+  const factorSheet = wb.addWorksheet(FACTOR_SHEET);
+  const factorSheetResult = excelLib.buildFactorSheet(factorSheet, {
     사업조건,
     적용계수,
     과업별적용: {
@@ -573,6 +601,10 @@ async function buildEnvironmentExcel({
   if (factorSheetResult.과업별시작행 !== 과업별시작행) {
     throw new Error(`"5.투입인원수 산정"이 참조한 행(${과업별시작행})과 실제 "${FACTOR_SHEET}" 레이아웃이 어긋났다.`);
   }
+  excelLib.embedReferenceImages(wb, factorSheet, {
+    buffers: readCriteriaImages("environment", "환산계수_보정계수"),
+    startCol: nextFreeCol(factorSheet), row: 0, width: 420, height: 594,
+  });
 
   excelLib.buildListSheet(wb.addWorksheet("7.경비"), {
     title: "단   가   산   출   서",
@@ -1448,9 +1480,15 @@ async function buildRoadDetailExcel({
     items: excelLib.buildUnitPriceItems(unitPriceItemDefs, wageByGrade, ROAD_SECTOR_COL),
   });
 
-  excelLib.buildLaborEstimateSheet(wb.addWorksheet("5.투입인원수 산정"), { GRADES: roadDetailCalc.GRADES, rows: roadLaborRows });
+  const laborSheet = wb.addWorksheet("5.투입인원수 산정");
+  excelLib.buildLaborEstimateSheet(laborSheet, { GRADES: roadDetailCalc.GRADES, rows: roadLaborRows });
+  excelLib.embedReferenceImages(wb, laborSheet, {
+    buffers: readCriteriaImages("road_detail", "투입인원수_산정기준"),
+    startCol: nextFreeCol(laborSheet), row: 0, width: 420, height: 594,
+  });
 
-  const factorSheetResult = excelLib.buildFactorSheet(wb.addWorksheet(ROAD_FACTOR_SHEET), {
+  const factorSheet = wb.addWorksheet(ROAD_FACTOR_SHEET);
+  const factorSheetResult = excelLib.buildFactorSheet(factorSheet, {
     사업조건,
     적용계수,
     과업별적용: {
@@ -1467,6 +1505,10 @@ async function buildRoadDetailExcel({
   if (factorSheetResult.과업별시작행 !== 과업별시작행) {
     throw new Error(`"5.투입인원수 산정"이 참조한 행(${과업별시작행})과 실제 "${ROAD_FACTOR_SHEET}" 레이아웃이 어긋났다.`);
   }
+  excelLib.embedReferenceImages(wb, factorSheet, {
+    buffers: readCriteriaImages("road_detail", "환산계수_보정계수"),
+    startCol: nextFreeCol(factorSheet), row: 0, width: 420, height: 594,
+  });
 
   excelLib.buildListSheet(wb.addWorksheet("7.경비"), {
     title: "단   가   산   출   서",
@@ -1760,9 +1802,15 @@ async function buildPostEiaExcel({
     items: excelLib.buildUnitPriceItems(unitPriceItemDefs, wageByGrade, POST_EIA_SECTOR_COL),
   });
 
-  excelLib.buildLaborEstimateSheet(wb.addWorksheet("5.투입인원수 산정"), { GRADES: postEiaCalc.GRADES, rows: postEiaLaborRows });
+  const laborSheet = wb.addWorksheet("5.투입인원수 산정");
+  excelLib.buildLaborEstimateSheet(laborSheet, { GRADES: postEiaCalc.GRADES, rows: postEiaLaborRows });
+  excelLib.embedReferenceImages(wb, laborSheet, {
+    buffers: readCriteriaImages("postEnvironmentalMonitoring", "투입인원수_산정기준", input.variant),
+    startCol: nextFreeCol(laborSheet), row: 0, width: 420, height: 594,
+  });
 
-  const factorSheetResult = excelLib.buildFactorSheet(wb.addWorksheet(POST_EIA_FACTOR_SHEET), {
+  const factorSheet = wb.addWorksheet(POST_EIA_FACTOR_SHEET);
+  const factorSheetResult = excelLib.buildFactorSheet(factorSheet, {
     사업조건,
     적용계수,
     과업별적용: {
@@ -1779,6 +1827,10 @@ async function buildPostEiaExcel({
   if (factorSheetResult.과업별시작행 !== 과업별시작행) {
     throw new Error(`"5.투입인원수 산정"이 참조한 행(${과업별시작행})과 실제 "${POST_EIA_FACTOR_SHEET}" 레이아웃이 어긋났다.`);
   }
+  excelLib.embedReferenceImages(wb, factorSheet, {
+    buffers: readCriteriaImages("postEnvironmentalMonitoring", "환산계수_보정계수", input.variant),
+    startCol: nextFreeCol(factorSheet), row: 0, width: 420, height: 594,
+  });
 
   excelLib.buildListSheet(wb.addWorksheet("7.경비"), {
     title: "단   가   산   출   서",
@@ -2028,9 +2080,15 @@ async function buildDfsExcel({
     items: excelLib.buildUnitPriceItems(unitPriceItemDefs, wageByGrade, DFS_SECTOR_COL),
   });
 
-  excelLib.buildLaborEstimateSheet(wb.addWorksheet("5.투입인원수 산정"), { GRADES: dfsCalc.GRADES, rows: dfsLaborRows });
+  const laborSheet = wb.addWorksheet("5.투입인원수 산정");
+  excelLib.buildLaborEstimateSheet(laborSheet, { GRADES: dfsCalc.GRADES, rows: dfsLaborRows });
+  excelLib.embedReferenceImages(wb, laborSheet, {
+    buffers: readCriteriaImages("designSafetyReview", "투입인원수_산정기준", input.variant),
+    startCol: nextFreeCol(laborSheet), row: 0, width: 420, height: 594,
+  });
 
-  const factorSheetResult = excelLib.buildFactorSheet(wb.addWorksheet(DFS_FACTOR_SHEET), {
+  const factorSheet = wb.addWorksheet(DFS_FACTOR_SHEET);
+  const factorSheetResult = excelLib.buildFactorSheet(factorSheet, {
     사업조건,
     적용계수,
     과업별적용: {
@@ -2047,6 +2105,10 @@ async function buildDfsExcel({
   if (factorSheetResult.과업별시작행 !== 과업별시작행) {
     throw new Error(`"5.투입인원수 산정"이 참조한 행(${과업별시작행})과 실제 "${DFS_FACTOR_SHEET}" 레이아웃이 어긋났다.`);
   }
+  excelLib.embedReferenceImages(wb, factorSheet, {
+    buffers: readCriteriaImages("designSafetyReview", "환산계수_보정계수", input.variant),
+    startCol: nextFreeCol(factorSheet), row: 0, width: 420, height: 594,
+  });
 
   excelLib.buildListSheet(wb.addWorksheet("7.경비"), {
     title: "단   가   산   출   서",

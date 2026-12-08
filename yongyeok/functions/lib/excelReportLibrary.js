@@ -627,6 +627,30 @@ function embedReferenceImage(workbook, ws, { buffer, extension = "png", col, row
   ws.addImage(imageId, { tl: { col, row }, ext: { width, height } });
 }
 
+// Excel 열 너비(문자 단위)를 픽셀로 환산 — Calibri 11pt 기준 공식(MDW=7).
+// (exceljs 자체는 이 변환을 안 해줘서, 이미지가 몇 번째 열까지 걸치는지 직접 계산해야 한다.)
+function colWidthPx(ws, colIndex) {
+  const col = ws.getColumn(colIndex);
+  const widthUnits = (col && col.width) || 8.43;
+  return Math.round(((256 * widthUnits + Math.floor(128 / 7)) / 256) * 7);
+}
+
+// 품셈 근거 이미지가 여러 장일 때, 겹치지 않도록 왼쪽부터 오른쪽으로 나란히 배치한다 —
+// 각 이미지가 실제로 차지하는 열 폭(픽셀)을 셀 너비 누적으로 계산해 다음 이미지의 시작 열을
+// 정한다(열 너비가 바구니마다 달라도 안전하게 동작). gapPx는 이미지 사이 여백.
+function embedReferenceImages(workbook, ws, { buffers, extension = "png", startCol, row, width, height, gapPx = 24 }) {
+  let col = startCol;
+  buffers.forEach((buffer) => {
+    const imageId = workbook.addImage({ buffer, extension });
+    ws.addImage(imageId, { tl: { col, row }, ext: { width, height } });
+    let remaining = width + gapPx;
+    while (remaining > 0) {
+      col += 1;
+      remaining -= colWidthPx(ws, col);
+    }
+  });
+}
+
 module.exports = {
   applyStyle,
   formulaCell,
@@ -644,6 +668,7 @@ module.exports = {
   buildEngineeringInsuranceSheet,
   applyCleanPrintFrame,
   embedReferenceImage,
+  embedReferenceImages,
   writeCostTableHeader,
   colLetter,
   WAGE_SHEET,
