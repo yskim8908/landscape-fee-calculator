@@ -1,0 +1,10 @@
+{
+  "code": "01차0)",
+  "category_no": "1",
+  "category_name": "도시의 개발사업",
+  "scale_raw": "100000 톤/일 ,",
+  "scale_value": 100000,
+  "scale_unit": "톤/일",
+  "law": "하수도법",
+  "example": "하수처리시설"
+}

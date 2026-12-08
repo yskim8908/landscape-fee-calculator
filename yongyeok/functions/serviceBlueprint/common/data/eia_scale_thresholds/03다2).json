@@ -1,0 +1,10 @@
+{
+  "code": "03다2)",
+  "category_no": "3",
+  "category_name": "에너지 개발사업",
+  "scale_raw": "10 ㎞",
+  "scale_value": 10,
+  "scale_unit": "㎞",
+  "law": "전원개발촉진법",
+  "example": "345kV이상 지상송전선로(지중화구간 포함)"
+}

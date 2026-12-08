@@ -1,0 +1,475 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>보조창 프로토타입 — 도로(실시설계)</title>
+<style>
+  :root {
+    --bg: #f5f8fc;
+    --surface: #ffffff;
+    --surface-alt: #eef3fa;
+    --border: #e1e9f2;
+    --border-strong: #cbd8e6;
+    --ink: #16202c;
+    --ink-muted: #5b6b7c;
+    --ink-faint: #93a2b0;
+    --primary: #2f6fed;
+    --primary-dark: #1d54c9;
+    --primary-soft: #eaf1ff;
+    --success: #1f9d55;
+    --success-soft: #e6f7ec;
+    --accent-teal: #2a9d8f;
+    --shadow-sm: 0 2px 8px rgba(23, 43, 77, 0.06);
+    --shadow-md: 0 8px 24px rgba(23, 43, 77, 0.10);
+    --radius-lg: 14px;
+    --radius-md: 10px;
+    --radius-sm: 8px;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: 'Pretendard', -apple-system, 'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', system-ui, sans-serif;
+    background: var(--bg);
+    color: var(--ink);
+    height: 100vh;
+    overflow: hidden;
+  }
+
+  .proto-banner {
+    background: #fff4d6;
+    color: #7a5600;
+    font-size: 12.5px;
+    padding: 7px 16px;
+    text-align: center;
+    border-bottom: 1px solid #f0d99a;
+  }
+
+  .shell {
+    display: flex;
+    height: calc(100vh - 32px);
+  }
+
+  /* ---------- 왼쪽: 대화창 ---------- */
+  .chat-col {
+    flex: 1 1 auto;
+    min-width: 360px;
+    display: flex;
+    flex-direction: column;
+    border-right: 1px solid var(--border);
+    background: var(--surface);
+  }
+  .chat-header {
+    padding: 16px 22px;
+    border-bottom: 1px solid var(--border);
+  }
+  .chat-header h1 { font-size: 16.5px; font-weight: 800; margin: 0 0 3px; }
+  .chat-header .lede { font-size: 12.5px; color: var(--ink-muted); margin: 0; }
+
+  .chat-messages {
+    flex: 1;
+    padding: 22px 24px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .bubble {
+    max-width: 78%;
+    padding: 13px 17px;
+    border-radius: 16px;
+    font-size: 14.5px;
+    line-height: 1.55;
+    word-break: break-word;
+  }
+  .bubble.system {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    align-self: flex-start;
+    border-bottom-left-radius: 4px;
+    box-shadow: var(--shadow-sm);
+  }
+  .bubble.user {
+    background: var(--primary);
+    color: #fff;
+    align-self: flex-end;
+    border-bottom-right-radius: 4px;
+  }
+  .bubble-doc-choice { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 9px 15px;
+    border-radius: var(--radius-sm);
+    border: none;
+    font-size: 13.5px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background .15s ease, transform .1s ease;
+  }
+  .btn:active { transform: translateY(1px); }
+  .btn-primary { background: var(--primary); color: #fff; }
+  .btn-primary:hover { background: var(--primary-dark); }
+  .btn-secondary { background: var(--surface-alt); color: var(--ink); border: 1px solid var(--border-strong); }
+  .btn-secondary:hover { background: #e2eaf3; }
+
+  .chat-input-bar {
+    display: flex;
+    gap: 10px;
+    padding: 14px 20px;
+    border-top: 1px solid var(--border);
+  }
+  .chat-input-bar input {
+    flex: 1;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+    padding: 11px 14px;
+    font-size: 14px;
+    font-family: inherit;
+  }
+
+  /* ---------- 오른쪽: 보조창(문진표) ---------- */
+  .side-panel {
+    width: 400px;
+    flex-shrink: 0;
+    display: flex;
+    flex-direction: column;
+    background: var(--surface-alt);
+    position: relative;
+  }
+  .side-panel-resizer {
+    position: absolute;
+    left: -4px;
+    top: 0;
+    bottom: 0;
+    width: 8px;
+    cursor: col-resize;
+    z-index: 5;
+  }
+  .side-panel-resizer:hover { background: rgba(47,111,237,0.12); }
+
+  .panel-header {
+    padding: 16px 20px;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface);
+  }
+  .panel-header h2 { font-size: 15px; font-weight: 800; margin: 0 0 3px; }
+  .panel-header .lede { font-size: 12px; color: var(--ink-muted); margin: 0; }
+  .panel-progress {
+    margin-top: 10px;
+    height: 6px;
+    border-radius: 999px;
+    background: var(--border);
+    overflow: hidden;
+  }
+  .panel-progress > div {
+    height: 100%;
+    background: var(--success);
+    transition: width .25s ease;
+  }
+
+  .panel-body {
+    flex: 1;
+    overflow-y: auto;
+    padding: 16px 20px 40px;
+  }
+
+  .q-group {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    padding: 14px 16px;
+    margin-bottom: 12px;
+    transition: border-color .15s ease, box-shadow .15s ease;
+  }
+  .q-group.answered { border-color: var(--success); box-shadow: 0 0 0 1px rgba(31,157,85,0.15); }
+  .q-group.current { border-color: var(--primary); box-shadow: 0 0 0 2px rgba(47,111,237,0.15); }
+
+  .q-label {
+    font-size: 13.5px;
+    font-weight: 700;
+    margin-bottom: 9px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .q-label .done-mark {
+    display: inline-flex;
+    width: 16px; height: 16px;
+    border-radius: 50%;
+    background: var(--success);
+    color: #fff;
+    font-size: 10px;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .choice-row { display: flex; flex-wrap: wrap; gap: 7px; }
+  .choice-chip {
+    padding: 7px 13px;
+    border-radius: 999px;
+    border: 1px solid var(--border-strong);
+    background: var(--surface);
+    font-size: 13px;
+    cursor: pointer;
+    transition: all .12s ease;
+  }
+  .choice-chip:hover { background: var(--primary-soft); }
+  .choice-chip.selected { background: var(--primary); color: #fff; border-color: var(--primary); }
+
+  .num-input {
+    width: 100%;
+    padding: 9px 11px;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+    font-size: 14px;
+    font-family: inherit;
+  }
+
+  .sub-field { margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--border); }
+  .sub-field-label { font-size: 12.5px; color: var(--ink-muted); margin-bottom: 6px; }
+
+  .hidden { display: none !important; }
+
+  .panel-footer {
+    padding: 12px 20px;
+    border-top: 1px solid var(--border);
+    background: var(--surface);
+    font-size: 12.5px;
+    color: var(--ink-muted);
+    text-align: center;
+  }
+</style>
+</head>
+<body>
+
+<div class="proto-banner">⚠ 프로토타입 — 실제 계산·저장 로직은 연결되지 않았습니다. 보조창 ↔ 대화창 동기화 UX 확인용입니다.</div>
+
+<div class="shell">
+  <!-- 왼쪽: 대화창 -->
+  <div class="chat-col">
+    <div class="chat-header">
+      <h1>도로 실시설계 — 산출내역서 작성</h1>
+      <p class="lede">질문에 답해주시면 오른쪽 문진표에도 바로 반영됩니다.</p>
+    </div>
+    <div class="chat-messages" id="chatMessages"></div>
+    <div class="chat-input-bar">
+      <input id="freeTextInput" type="text" placeholder="궁금한 점을 자유롭게 물어보셔도 됩니다..." />
+      <button class="btn btn-primary" onclick="handleFreeText()">전송</button>
+    </div>
+  </div>
+
+  <!-- 오른쪽: 보조창(문진표) -->
+  <div class="side-panel" id="sidePanel">
+    <div class="side-panel-resizer" id="sidePanelResizer"></div>
+    <div class="panel-header">
+      <h2>📋 문진표</h2>
+      <p class="lede">궁금한 항목을 바로 클릭해서 답하셔도 됩니다.</p>
+      <div class="panel-progress"><div id="progressBar" style="width:0%"></div></div>
+    </div>
+    <div class="panel-body" id="panelBody"></div>
+    <div class="panel-footer" id="panelFooter">0 / 0 문항 완료</div>
+  </div>
+</div>
+
+<script>
+// ───────────────────────────────────────────────────────────────
+// 문항 정의 — 도로(실시설계) 입력값. condition()은 answers를 받아
+// 이 문항을 지금 보여줄지 결정한다(조건부 하위질문 처리).
+// ───────────────────────────────────────────────────────────────
+const QUESTIONS = [
+  { id: "노선연장", label: "노선연장은 몇 km인가요?", type: "number", unit: "km" },
+  { id: "도로등급", label: "도로등급을 선택해주세요.", type: "choice",
+    options: ["일반국도", "고속국도", "지방도 이하"] },
+  { id: "공사성격", label: "공사성격을 선택해주세요.", type: "choice",
+    options: ["신설", "확장", "단순확장", "시설개량"] },
+  { id: "지역특성", label: "지역특성을 선택해주세요.", type: "choice",
+    options: ["지방", "도시"] },
+  { id: "차로수", label: "차로수를 선택해주세요.", type: "choice",
+    options: ["2차로", "4차로", "6차로", "8차로 이상"] },
+  { id: "BIM설계", label: "BIM 설계를 적용하나요?", type: "choice",
+    options: ["적용", "미적용"] },
+  { id: "교량유무", label: "구간 내 교량이 있나요?", type: "choice",
+    options: ["있음", "없음"] },
+  { id: "교량개소", label: "교량 개소 수를 입력해주세요.", type: "number", unit: "개소",
+    condition: (a) => a["교량유무"] === "있음" },
+  { id: "교량연장", label: "교량 연장을 입력해주세요.", type: "number", unit: "100m",
+    condition: (a) => a["교량유무"] === "있음" },
+  { id: "터널유무", label: "구간 내 터널이 있나요?", type: "choice",
+    options: ["있음", "없음"] },
+  { id: "터널개소", label: "터널 개소 수를 입력해주세요.", type: "number", unit: "개소",
+    condition: (a) => a["터널유무"] === "있음" },
+  { id: "터널연장", label: "터널 연장을 입력해주세요.", type: "number", unit: "km",
+    condition: (a) => a["터널유무"] === "있음" },
+  { id: "방재등급", label: "터널 방재등급을 선택해주세요.", type: "choice",
+    options: ["1등급", "2등급", "3등급 이하"],
+    condition: (a) => a["터널유무"] === "있음" },
+  { id: "연약지반유무", label: "연약지반 구간이 있나요?", type: "choice",
+    options: ["있음", "없음"] },
+  { id: "연약지반연장", label: "연약지반 연장을 입력해주세요.", type: "number", unit: "km",
+    condition: (a) => a["연약지반유무"] === "있음" },
+  { id: "출입시설", label: "출입시설 유형을 선택해주세요.", type: "choice",
+    options: ["평면교차", "단순입체교차", "인터체인지", "해당없음"] },
+  { id: "하천설계", label: "하천설계(이설)가 포함되나요?", type: "choice",
+    options: ["포함", "미포함"] },
+  { id: "지하차도", label: "지하차도 설계가 포함되나요?", type: "choice",
+    options: ["포함", "미포함"] },
+];
+
+const answers = {};
+
+function visibleQuestions() {
+  return QUESTIONS.filter(q => !q.condition || q.condition(answers));
+}
+
+function firstUnanswered() {
+  return visibleQuestions().find(q => answers[q.id] === undefined || answers[q.id] === "");
+}
+
+// ───────────────────────────────────────────────────────────────
+// 핵심: 답변이 바뀌면 호출되는 단 하나의 진입점.
+// 대화창에서 답해도, 보조창에서 클릭해도 전부 여기로 들어온다 →
+// "상태는 하나"라서 서로 어긋날 일이 없다.
+// ───────────────────────────────────────────────────────────────
+function setAnswer(qid, value, { fromPanel } = {}) {
+  const q = QUESTIONS.find(x => x.id === qid);
+  answers[qid] = value;
+
+  // 패널에서 클릭했을 때만 대화창에 "답변했습니다" 메시지를 에코한다
+  // (대화창에서 이미 답한 경우 중복 에코 방지)
+  if (fromPanel) {
+    addBubble("user", `${q.label} → ${value}${q.unit ? q.unit : ""}`);
+  }
+
+  renderPanel();
+  advanceChat();
+}
+
+function addBubble(role, html) {
+  const el = document.createElement("div");
+  el.className = `bubble ${role}`;
+  el.innerHTML = html;
+  document.getElementById("chatMessages").appendChild(el);
+  el.scrollIntoView({ behavior: "smooth", block: "end" });
+}
+
+function askInChat(q) {
+  let html = `${q.label}`;
+  if (q.type === "choice") {
+    html += `<div class="bubble-doc-choice">` +
+      q.options.map(opt => `<button class="btn btn-secondary" onclick="setAnswer('${q.id}', '${opt}')">${opt}</button>`).join("") +
+      `</div>`;
+  } else {
+    html += ` <span style="color:var(--ink-muted); font-size:12.5px;">(아래 입력창이나 오른쪽 문진표에 숫자를 입력해주세요)</span>`;
+  }
+  addBubble("system", html);
+}
+
+let lastAskedId = null;
+function advanceChat() {
+  const next = firstUnanswered();
+  if (!next) {
+    if (lastAskedId !== "__done__") {
+      addBubble("system", "모든 항목에 답해주셨습니다. 감사합니다 — (프로토타입이라 여기서는 실제 계산으로 이어지지 않습니다.)");
+      lastAskedId = "__done__";
+    }
+    return;
+  }
+  if (next.id !== lastAskedId) {
+    askInChat(next);
+    lastAskedId = next.id;
+  }
+}
+
+function handleFreeText() {
+  const input = document.getElementById("freeTextInput");
+  const text = input.value.trim();
+  if (!text) return;
+  addBubble("user", text);
+  input.value = "";
+  // 다음 미답변 질문에 대해 숫자 입력으로 해석 시도(프로토타입 수준의 단순 처리)
+  const next = firstUnanswered();
+  if (next && next.type === "number" && /^[0-9.]+$/.test(text)) {
+    setAnswer(next.id, text);
+  } else {
+    setTimeout(() => addBubble("system", "죄송해요, 프로토타입이라 자유 텍스트는 숫자 답변 정도만 알아볼 수 있어요. 아래 문진표에서 바로 선택해주셔도 됩니다."), 300);
+  }
+}
+
+function renderPanel() {
+  const body = document.getElementById("panelBody");
+  body.innerHTML = "";
+  const qs = visibleQuestions();
+  const currentId = firstUnanswered()?.id;
+
+  qs.forEach(q => {
+    const answered = answers[q.id] !== undefined && answers[q.id] !== "";
+    const group = document.createElement("div");
+    group.className = "q-group" + (answered ? " answered" : "") + (q.id === currentId ? " current" : "");
+
+    const label = document.createElement("div");
+    label.className = "q-label";
+    label.innerHTML = (answered ? `<span class="done-mark">✓</span>` : "") + q.label;
+    group.appendChild(label);
+
+    if (q.type === "choice") {
+      const row = document.createElement("div");
+      row.className = "choice-row";
+      q.options.forEach(opt => {
+        const chip = document.createElement("div");
+        chip.className = "choice-chip" + (answers[q.id] === opt ? " selected" : "");
+        chip.textContent = opt;
+        chip.onclick = () => setAnswer(q.id, opt, { fromPanel: true });
+        row.appendChild(chip);
+      });
+      group.appendChild(row);
+    } else if (q.type === "number") {
+      const input = document.createElement("input");
+      input.className = "num-input";
+      input.type = "number";
+      input.placeholder = q.unit ? `숫자 입력 (${q.unit})` : "숫자 입력";
+      input.value = answers[q.id] ?? "";
+      input.onchange = (e) => setAnswer(q.id, e.target.value, { fromPanel: true });
+      group.appendChild(input);
+    }
+
+    body.appendChild(group);
+  });
+
+  const total = qs.length;
+  const done = qs.filter(q => answers[q.id] !== undefined && answers[q.id] !== "").length;
+  document.getElementById("progressBar").style.width = `${total ? (done / total * 100) : 0}%`;
+  document.getElementById("panelFooter").textContent = `${done} / ${total} 문항 완료`;
+}
+
+// ───────────────────────────────────────────────────────────────
+// 보조창 너비 조절(리사이저)
+// ───────────────────────────────────────────────────────────────
+(function initResizer() {
+  const panel = document.getElementById("sidePanel");
+  const handle = document.getElementById("sidePanelResizer");
+  let dragging = false;
+  handle.addEventListener("mousedown", () => { dragging = true; document.body.style.userSelect = "none"; });
+  window.addEventListener("mousemove", (e) => {
+    if (!dragging) return;
+    const newWidth = window.innerWidth - e.clientX;
+    panel.style.width = Math.min(640, Math.max(300, newWidth)) + "px";
+  });
+  window.addEventListener("mouseup", () => { dragging = false; document.body.style.userSelect = ""; });
+})();
+
+// ───────────────────────────────────────────────────────────────
+// 시작
+// ───────────────────────────────────────────────────────────────
+addBubble("system", "안녕하세요! 도로 실시설계 산출내역서 작성을 도와드릴게요. 질문에 하나씩 답해주시거나, 오른쪽 문진표에서 바로 선택하셔도 됩니다.");
+renderPanel();
+advanceChat();
+</script>
+
+</body>
+</html>

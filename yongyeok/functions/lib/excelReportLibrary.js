@@ -601,6 +601,32 @@ function buildEngineeringInsuranceSheet(
   applyFrameBorder(ws, frame, FRAME_BORDER);
 }
 
+// ---- 7) "깔끔한 인쇄 범위" — 내용이 들어간 부분만 파란 테두리로 보이고 바깥은 회색으로
+// 흐려지는 효과. 이건 셀 테두리·채우기를 수동으로 입히는 게 아니라, 엑셀의 내장 기능
+// 두 가지(인쇄 영역 + 페이지 나누기 미리보기 보기모드)를 조합한 것 — 엑셀이 파일을 열 때
+// 자동으로 그려준다. 마지막으로 값이 들어간 행/열에서 2칸씩 여유를 둔다(사용자 견본 기준,
+// 2026-12-06). 시트 내용과 무관하게 항상 동작하도록, 각 빌더가 몇 행/열을 썼는지 몰라도
+// exceljs의 lastRow/lastColumn으로 알아낸다 — 개별 빌더 함수는 전혀 안 건드려도 됨.
+function applyCleanPrintFrame(ws) {
+  const lastRow = (ws.lastRow && ws.lastRow.number) || 1;
+  const lastCol = (ws.lastColumn && ws.lastColumn.number) || 1;
+  const endCell = `${colLetter(lastCol + 2)}${lastRow + 2}`;
+  ws.pageSetup = { ...(ws.pageSetup || {}), printArea: `A1:${endCell}` };
+  // 기존에 frozen pane(헤더 고정) 설정이 있었다면 그대로 유지하면서 style만 추가한다 —
+  // WorksheetViewFrozen도 style:"pageBreakPreview"를 같이 받을 수 있다.
+  const existingView = (ws.views && ws.views[0]) || { state: "normal" };
+  ws.views = [{ ...existingView, style: "pageBreakPreview" }];
+}
+
+// ---- 8) 산출근거 이미지 삽입 — 인쇄 영역(파란 테두리) 바로 옆 열에, 그 근거가 된 공문·
+// 품셈표를 이미지로 붙여넣는다. 인쇄 영역 밖이라 출력에는 안 나오고 화면에서만 보인다.
+// buffer는 호출하는 쪽(index.js)이 fs로 미리 읽어서 넘긴다 — 이 라이브러리는 exceljs와
+// 마찬가지로 파일시스템을 직접 안 건드리는 원칙을 유지(재사용·테스트 용이성).
+function embedReferenceImage(workbook, ws, { buffer, extension = "png", col, row, width, height }) {
+  const imageId = workbook.addImage({ buffer, extension });
+  ws.addImage(imageId, { tl: { col, row }, ext: { width, height } });
+}
+
 module.exports = {
   applyStyle,
   formulaCell,
@@ -616,6 +642,8 @@ module.exports = {
   buildFactorSheet,
   factorSheetTaskStartRow,
   buildEngineeringInsuranceSheet,
+  applyCleanPrintFrame,
+  embedReferenceImage,
   writeCostTableHeader,
   colLetter,
   WAGE_SHEET,

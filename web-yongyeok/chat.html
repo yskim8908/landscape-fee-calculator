@@ -18,7 +18,7 @@
             <div class="chat-header">
                 <div>
                     <h1>AI채팅</h1>
-                    <p class="lede">환경영향평가·교통영향평가·상수도관망 세척 산출내역서·과업지시서를 대화로 만들어드려요.</p>
+                    <p class="lede">소규모 환경영향평가·교통영향평가·상수도관망 세척·도로 실시설계 산출내역서·과업지시서를 대화로 만들어드려요.</p>
                 </div>
                 <div class="chat-header-actions">
                     <button type="button" class="icon-btn" id="btnResetChat" title="처음부터 다시">↻</button>
@@ -34,6 +34,17 @@
                 </div>
             </div>
         </div>
+
+        <aside class="side-panel hidden" id="sidePanel">
+            <div class="side-panel-resizer" id="sidePanelResizer"></div>
+            <div class="panel-header">
+                <h2>📋 문진표</h2>
+                <p class="lede">궁금한 항목을 바로 클릭해서 답하셔도 돼요.</p>
+                <div class="panel-progress"><div id="panelProgressBar" style="width:0%"></div></div>
+            </div>
+            <div class="panel-body" id="panelBody"></div>
+            <div class="panel-footer" id="panelFooter">0 / 0 문항 완료</div>
+        </aside>
     </div>
 
     <script type="module">
@@ -47,6 +58,12 @@
         const generateTrafficImpactDocuments = httpsCallable(functions, "generateTrafficImpactDocuments");
         const calculatePipeCleaningFee = httpsCallable(functions, "calculatePipeCleaningFee");
         const generatePipeCleaningDocuments = httpsCallable(functions, "generatePipeCleaningDocuments");
+        const calculateRoadDetailFee = httpsCallable(functions, "calculateRoadDetailFee");
+        const generateRoadDetailDocuments = httpsCallable(functions, "generateRoadDetailDocuments");
+        const calculatePostEnvironmentalMonitoringFee = httpsCallable(functions, "calculatePostEnvironmentalMonitoringFee");
+        const generatePostEnvironmentalMonitoringDocuments = httpsCallable(functions, "generatePostEnvironmentalMonitoringDocuments");
+        const calculateDesignSafetyReviewFee = httpsCallable(functions, "calculateDesignSafetyReviewFee");
+        const generateDesignSafetyReviewDocuments = httpsCallable(functions, "generateDesignSafetyReviewDocuments");
         const draftAdditionalDirectiveClauses = httpsCallable(functions, "draftAdditionalDirectiveClauses");
         const explainTerm = httpsCallable(functions, "explainTerm");
 
@@ -248,9 +265,545 @@
             },
         ];
 
+        // ── 질문 대본 — 「건설엔지니어링 대가 등에 관한 기준」[별표1] 도로분야 1-3실시설계
+        // 투입인원수산정기준에 근거. yongyeok/functions/serviceBlueprint/road_detail/calc.js와 1:1 대응.
+        // 다른 바구니보다 질문이 훨씬 많다(교량·터널 경간장/방재등급 구성까지 정확히 반영하기로
+        // 결정했기 때문, 2026-12-06) — 조건부 질문(condition)으로 해당 없는 질문은 자동으로 건너뛴다.
+        const ROAD_DETAIL_QUESTIONS = [
+            {
+                id: "용역명", type: "text",
+                ask: "안녕하세요. AI채팅이 도로 실시설계 산출내역서와 과업지시서 작성을 도와드릴게요.\n먼저, 이번 용역의 정식 명칭이 뭔가요?",
+                hint: "과업지시서 표지와 본문에 그대로 들어갑니다.",
+                placeholder: "예: OO~OO간 도로 확장공사 실시설계 용역",
+            },
+            {
+                id: "발주기관명", type: "text",
+                ask: "발주하시는 기관(또는 회사) 이름을 알려주세요.",
+                placeholder: "예: OO시청",
+            },
+            {
+                id: "과업대상지", type: "text",
+                ask: "사업 대상지(노선 구간)를 알려주세요.",
+                placeholder: "예: OO시 OO동 ~ OO동 일원",
+            },
+            {
+                id: "노선연장", type: "number",
+                ask: "노선연장은 몇 km인가요?",
+                hint: "이 숫자가 핵심입니다 — 길수록 조사·설계 투입 인원이 비선형으로(지수함수 형태로) 늘어나요.",
+                placeholder: "예: 10",
+            },
+            {
+                id: "도로등급", type: "choice",
+                ask: "도로등급을 선택해주세요.",
+                hint: "등급이 높을수록(고속국도) 설계 난이도가 높아져서 투입 인원에 더 큰 배율이 곱해져요.",
+                choices: [
+                    { label: "일반국도", value: "일반국도" },
+                    { label: "고속국도", value: "고속국도" },
+                    { label: "지방도 이하", value: "지방도이하" },
+                ],
+            },
+            {
+                id: "공사성격", type: "choice",
+                ask: "공사성격을 선택해주세요.",
+                hint: "완전히 새로 놓는 '신설'이 가장 큰 배율, 기존 도로 폭만 넓히는 '단순확장'·선형 변화 없는 '시설개량'은 작업량이 적어 배율도 작아요.",
+                choices: [
+                    { label: "신설", value: "신설" },
+                    { label: "확장", value: "확장" },
+                    { label: "단순확장", value: "단순확장" },
+                    { label: "시설개량", value: "시설개량" },
+                ],
+            },
+            {
+                id: "지역특성", type: "choice",
+                ask: "지역특성을 선택해주세요.",
+                hint: "도시지역은 지장물·민원이 많아 지방보다 배율이 높게 적용돼요.",
+                choices: [{ label: "지방", value: "지방" }, { label: "도시", value: "도시" }],
+            },
+            {
+                id: "차로수", type: "choice",
+                ask: "차로수를 선택해주세요.",
+                hint: "차로가 많을수록(왕복 교통량이 많을수록) 설계 검토량도 늘어나요.",
+                choices: [
+                    { label: "2차로", value: "2차로" },
+                    { label: "4차로", value: "4차로" },
+                    { label: "6차로", value: "6차로" },
+                    { label: "8차로 이상", value: "8차로이상" },
+                ],
+            },
+            {
+                id: "BIM적용", type: "choice",
+                ask: "BIM 설계를 적용하나요?",
+                hint: "BIM(3차원 모델 기반 설계)을 적용하면 항목별로 투입 인원 기준치 자체가 더 높게 책정돼 있어요.",
+                choices: [{ label: "적용 안 함", value: false }, { label: "적용함", value: true }],
+            },
+            {
+                id: "교량있음", type: "choice",
+                ask: "구간 내 교량이 있나요?",
+                hint: "교량·터널은 경간장·방재등급 구성에 따라 투입 인원이 달라져서, 있다고 하시면 세부 내용을 몇 가지 더 여쭤볼게요.",
+                choices: [{ label: "없음", value: false }, { label: "있음", value: true }],
+            },
+            {
+                id: "교량개소50", type: "number", condition: (a) => a.교량있음 === true,
+                ask: "경간장 50m 이상인 교량은 몇 개소인가요? (없으면 0)",
+                hint: "경간장(교각과 교각 사이 거리)이 길수록 설계가 까다로워서 가중치가 가장 높게 적용돼요.",
+                placeholder: "예: 1",
+            },
+            {
+                id: "교량연장50", type: "number", condition: (a) => a.교량있음 === true,
+                ask: "그 교량들의 연장 합계는 몇 100m인가요? (예: 150m면 1.5)",
+                placeholder: "예: 1.5",
+            },
+            {
+                id: "교량개소20to50", type: "number", condition: (a) => a.교량있음 === true,
+                ask: "경간장 20~50m 미만인 교량은 몇 개소인가요? (없으면 0)",
+                placeholder: "예: 0",
+            },
+            {
+                id: "교량연장20to50", type: "number", condition: (a) => a.교량있음 === true,
+                ask: "그 교량들의 연장 합계는 몇 100m인가요? (없으면 0)",
+                placeholder: "예: 0",
+            },
+            {
+                id: "교량개소20미만", type: "number", condition: (a) => a.교량있음 === true,
+                ask: "경간장 20m 미만인 교량은 몇 개소인가요? (없으면 0)",
+                placeholder: "예: 0",
+            },
+            {
+                id: "교량연장20미만", type: "number", condition: (a) => a.교량있음 === true,
+                ask: "그 교량들의 연장 합계는 몇 100m인가요? (없으면 0)",
+                placeholder: "예: 0",
+            },
+            {
+                id: "터널있음", type: "choice",
+                ask: "구간 내 터널이 있나요?",
+                choices: [{ label: "없음", value: false }, { label: "있음", value: true }],
+            },
+            {
+                id: "터널개소1", type: "number", condition: (a) => a.터널있음 === true,
+                ask: "방재등급 1등급인 터널은 몇 개소인가요? (없으면 0)",
+                hint: "방재등급이 높을수록(1등급) 피난·환기 등 안전설계 요구수준이 높아서 가중치가 가장 높게 적용돼요.",
+                placeholder: "예: 1",
+            },
+            {
+                id: "터널연장1", type: "number", condition: (a) => a.터널있음 === true,
+                ask: "그 터널들의 연장 합계는 몇 km인가요?",
+                placeholder: "예: 1",
+            },
+            {
+                id: "터널개소2", type: "number", condition: (a) => a.터널있음 === true,
+                ask: "방재등급 2등급인 터널은 몇 개소인가요? (없으면 0)",
+                placeholder: "예: 0",
+            },
+            {
+                id: "터널연장2", type: "number", condition: (a) => a.터널있음 === true,
+                ask: "그 터널들의 연장 합계는 몇 km인가요? (없으면 0)",
+                placeholder: "예: 0",
+            },
+            {
+                id: "터널개소3", type: "number", condition: (a) => a.터널있음 === true,
+                ask: "방재등급 3등급 이하인 터널은 몇 개소인가요? (없으면 0)",
+                placeholder: "예: 0",
+            },
+            {
+                id: "터널연장3", type: "number", condition: (a) => a.터널있음 === true,
+                ask: "그 터널들의 연장 합계는 몇 km인가요? (없으면 0)",
+                placeholder: "예: 0",
+            },
+            {
+                id: "연약지반있음", type: "choice",
+                ask: "구간 내 연약지반 처리가 필요한가요?",
+                choices: [{ label: "아니요", value: false }, { label: "네", value: true }],
+            },
+            {
+                id: "연약지반연장", type: "number", condition: (a) => a.연약지반있음 === true,
+                ask: "연약지반 구간 연장은 몇 km인가요?",
+                placeholder: "예: 0.5",
+            },
+            {
+                id: "지하차도포함", type: "choice",
+                ask: "지하차도 설계가 포함되나요?",
+                choices: [{ label: "아니요", value: false }, { label: "네", value: true }],
+            },
+            {
+                id: "과업기간일수", type: "number",
+                ask: "과업 수행 기간은 며칠인가요?",
+                hint: "착수일로부터 며칠 안에 끝내야 하는지를 과업지시서 예정공정표에 넣어드릴게요.",
+                placeholder: "예: 180",
+            },
+        ];
+
+        // Firestore pumsem_eia_scale_thresholds 문서 id(업종코드)와 정확히 일치해야 한다 — 환경영향평가법
+        // 시행령 [별표3] "대상사업 기준규모"(부록Ⅱ)를 그대로 옮긴 것. "규모제한없음"(As/Ls 없음) 4건은
+        // 환산계수② 계산이 불가능해 목록에서 제외했다(yongyeok/functions/serviceBlueprint/common/data/
+        // eia_scale_thresholds 참고, 2026-12-09).
+        const POST_EIA_SCALE_OPTIONS = [
+            { value: "01가0)", label: "01가0) 도시개발사업 기업형 임대주택 등 (250,000㎡)" },
+            { value: "01나0)", label: "01나0) 도시주거환경정비 (300,000㎡)" },
+            { value: "01다1)", label: "01다1) 운하 (5㎞)" },
+            { value: "01다2)", label: "01다2) 유통업무설비 (200,000㎡)" },
+            { value: "01다3)", label: "01다3) 주차장 (200,000㎡)" },
+            { value: "01다4)", label: "01다4) 시장 (150,000㎡)" },
+            { value: "01라0)", label: "01라0) 주택 및 대지조성사업 (300,000㎡)" },
+            { value: "01마0)", label: "01마0) 택지 및 공공주택지구조성 (300,000㎡)" },
+            { value: "01바0)", label: "01바0) 공동집배송센터 조성사업 (200,000㎡)" },
+            { value: "01사0)", label: "01사0) 여객자동차터미널 (200,000㎡)" },
+            { value: "01아0)", label: "01아0) 물류터미널 및 물류단지개발 (200,000㎡)" },
+            { value: "01자0)", label: "01자0) 학교 (300,000㎡)" },
+            { value: "01차0)", label: "01차0) 하수처리시설 (100,000톤/일)" },
+            { value: "01카0)", label: "01카0) 마을정비구역 (200,000㎡)" },
+            { value: "01타0)", label: "01타0) 혁신도시개발사업 (250,000㎡)" },
+            { value: "01파0)", label: "01파0) 역세권개발사업 (250,000㎡)" },
+            { value: "02가0)", label: "02가0) 산업단지 개발 재생사업 (150,000㎡)" },
+            { value: "02나0)", label: "02나0) 단지조성사업 (150,000㎡)" },
+            { value: "02다0)", label: "02다0) 자유무역지역 (150,000㎡)" },
+            { value: "02라0)", label: "02라0) 공장을 설립하는 사업 (150,000㎡)" },
+            { value: "02마0)", label: "02마0) 공업용지조성사업 (150,000㎡)" },
+            { value: "02바0)", label: "02바0) 산업기술단지 (150,000㎡)" },
+            { value: "02사0)", label: "02사0) 연구개발특구 (150,000㎡)" },
+            { value: "03나0)", label: "03나0) 광업 중 에너지개발 (300,000㎡)" },
+            { value: "03다1)ㄱ", label: "03다1)ㄱ 수력발전소 (3,000㎾)" },
+            { value: "03다1)ㄴ", label: "03다1)ㄴ 태양력 풍력 연료전지 발전소 (100,000㎾)" },
+            { value: "03다1)ㄷ", label: "03다1)ㄷ 해양소수력발전소 (30,000㎾)" },
+            { value: "03다2)", label: "03다2) 345kV이상 지상송전선로(지중화구간 포함) (10㎞)" },
+            { value: "03다3)", label: "03다3) 765kV이상 옥외변전소 (1개소)" },
+            { value: "03다4)", label: "03다4) 회(灰) 처리장 (300,000㎡)" },
+            { value: "03다5)", label: "03다5) 저탄장 (50,000㎡)" },
+            { value: "03라1)ㄱ", label: "03라1)ㄱ 발전소 (10,000㎾)" },
+            { value: "03라1)ㄴ", label: "03라1)ㄴ 수력발전소 (3,000㎾)" },
+            { value: "03라1)ㄷ", label: "03라1)ㄷ 공장 및 산업용지 내 발전소 (30,000㎾)" },
+            { value: "03라1)ㄹ", label: "03라1)ㄹ 태양력 풍력 연료전지 발전소 (100,000㎾)" },
+            { value: "03라2)", label: "03라2) 345kV이상 지상송전선로(지중화구간 포함) (10㎞)" },
+            { value: "03라3)", label: "03라3) 765kV이상 옥외변전소 (1개소)" },
+            { value: "03라4)", label: "03라4) 회(灰) 처리장 (300,000㎡)" },
+            { value: "03라5)", label: "03라5) 저탄장 (50,000㎡)" },
+            { value: "03마0)", label: "03마0) 발전소 (10,000㎾)" },
+            { value: "03바0)", label: "03바0) 저유시설 (100,000kl)" },
+            { value: "03사0)", label: "03사0) 저유 및 비축시설 (100,000kl)" },
+            { value: "03아0)", label: "03아0) 저장시설 (100,000kl)" },
+            { value: "04가1)", label: "04가1) 외곽시설(시설 길이기준) (0.3㎞)" },
+            { value: "04가2)", label: "04가2) 계류시설(공유수면 면적기준) (30,000㎡)" },
+            { value: "04가3)", label: "04가3) 어항시설(어항시설 면적기준) (150,000㎡)" },
+            { value: "04나1)", label: "04나1) 외곽시설(시설 길이기준) (0.3㎞)" },
+            { value: "04나2)", label: "04나2) 계류시설(공유수면 면적기준) (30,000㎡)" },
+            { value: "04나3)", label: "04나3) 어항시설(어항시설 면적기준) (150,000㎡)" },
+            { value: "04다0)ㄱ", label: "04다0)ㄱ 준설(준설면적 기준) (100,000㎡)" },
+            { value: "04다0)ㄴ", label: "04다0)ㄴ 준설(준설량 기준) (200,000㎥)" },
+            { value: "04라1)", label: "04라1) 외곽시설(시설 길이기준) (0.3㎞)" },
+            { value: "04라2)", label: "04라2) 계류시설(공유수면 면적기준) (30,000㎡)" },
+            { value: "04라3)", label: "04라3) 어항시설(어항시설 면적기준) (150,000㎡)" },
+            { value: "04마1)", label: "04마1) 외곽시설(시설 길이기준) (0.3㎞)" },
+            { value: "04마2)", label: "04마2) 계류시설(공유수면 면적기준) (30,000㎡)" },
+            { value: "04마3)", label: "04마3) 어항시설(어항시설 면적기준) (150,000㎡)" },
+            { value: "04바1)", label: "04바1) 외곽시설(시설 길이기준) (0.3㎞)" },
+            { value: "04바2)", label: "04바2) 계류시설(공유수면 면적기준) (30,000㎡)" },
+            { value: "04바3)", label: "04바3) 어항시설(어항시설 면적기준) (150,000㎡)" },
+            { value: "05가1)", label: "05가1) 신설도로(폭 25m이상) (4㎞)" },
+            { value: "05가2)", label: "05가2) 확장도로(기존도로 왕복 2차로 이상) (4㎞)" },
+            { value: "05가3)", label: "05가3) 신설+확장도로(신설+0.4확장 물량적용) (4㎞)" },
+            { value: "05가4)", label: "05가4) 신설도로 중 도시+비도시(도시+비도시 물량적용) (4㎞)" },
+            { value: "06가0)ㄱ", label: "06가0)ㄱ 댐(만수면적 기준) (2,000,000㎡)" },
+            { value: "06가0)ㄴ", label: "06가0)ㄴ 댐(저수용량 기준) (20,000,000㎥)" },
+            { value: "06나0)ㄱ", label: "06나0)ㄱ 하구둑(만수면적 기준) (2,000,000㎡)" },
+            { value: "06나0)ㄴ", label: "06나0)ㄴ 하구둑(저수용량 기준) (20,000,000㎥)" },
+            { value: "06다0)ㄱ", label: "06다0)ㄱ 저수지 보(만수면적 기준) (2,000,000㎡)" },
+            { value: "06다0)ㄴ", label: "06다0)ㄴ 저수지 보(저수용량 기준) (20,000,000㎥)" },
+            { value: "07가0)ㄱ", label: "07가0)ㄱ 철도시설 선로기준 (4㎞)" },
+            { value: "07가0)ㄴ", label: "07가0)ㄴ 철도시설 면적기준 (100,000㎡)" },
+            { value: "07나0)ㄱ", label: "07나0)ㄱ 도시철도시설 (4㎞)" },
+            { value: "07나0)ㄴ", label: "07나0)ㄴ 도시철도시설 (100,000㎡)" },
+            { value: "07다1)ㄱ", label: "07다1)ㄱ 삭도(공중 레일) (2㎞)" },
+            { value: "07다2)", label: "07다2) 궤도 (4㎞)" },
+            { value: "07다3)", label: "07다3) 궤도시설 (100,000㎡)" },
+            { value: "08가1)", label: "08가1) 공항 육상비행장 신설 (200,000㎡)" },
+            { value: "08가2)", label: "08가2) 활주로 (1㎞)" },
+            { value: "08가3)", label: "08가3) 공항개발사업 (200,000㎡)" },
+            { value: "09가1)", label: "09가1) 하천구역 (10㎞)" },
+            { value: "09가2)", label: "09가2) 홍수관리구역 (10㎞)" },
+            { value: "10가1)", label: "10가1) 무역항 연안항 신항만 자연환경보호지역 매립사업 (30,000㎡)" },
+            { value: "10가2)", label: "10가2) 그 밖의 매립사업 (300,000㎡)" },
+            { value: "10나0)", label: "10나0) 간척 및 개간사업 (1,000,000㎡)" },
+            { value: "11가0)", label: "11가0) 관광사업 (300,000㎡)" },
+            { value: "11나0)", label: "11나0) 관광지 및 관광단지 (300,000㎡)" },
+            { value: "11다0)", label: "11다0) 온천개발사업 (300,000㎡)" },
+            { value: "11라0)", label: "11라0) 공원사업 (100,000㎡)" },
+            { value: "11마0)", label: "11마0) 유원지 (100,000㎡)" },
+            { value: "11바1)", label: "11바1) 공원시설 (100,000㎡)" },
+            { value: "11바2)", label: "11바2) 민간공원(공원+비공원시설) (100,000㎡)" },
+            { value: "12가1)", label: "12가1) 묘지 봉안시설 (250,000㎡)" },
+            { value: "12가2)", label: "12가2) 초지조성 (300,000㎡)" },
+            { value: "12가3)", label: "12가3) 산지전용허가면적 (200,000㎡)" },
+            { value: "12나1)", label: "12나1) 임도 (8㎞)" },
+            { value: "12나2)", label: "12나2) 임도(공익용 산지에서 사업) (4㎞)" },
+            { value: "12다0)", label: "12다0) 산림복지시설 (200,000㎡)" },
+            { value: "13나0)", label: "13나0) 해당 법률에 따른 지역개발사업 (200,000㎡)" },
+            { value: "13다0)", label: "13다0) 주한미군시설 (250,000㎡)" },
+            { value: "13라0)", label: "13라0) 국제화계획지구 (250,000㎡)" },
+            { value: "13마0)", label: "13마0) 평택시개발사업 (250,000㎡)" },
+            { value: "13바0)", label: "13바0) 행정중심복합도시 (250,000㎡)" },
+            { value: "13아0)", label: "13아0) 기업도시개발 (250,000㎡)" },
+            { value: "13차0)", label: "13차0) 친수구역조성 (100,000㎡)" },
+            { value: "14가0)", label: "14가0) 체육시설 (250,000㎡)" },
+            { value: "14나0)", label: "14나0) 경륜 경정시설 (250,000㎡)" },
+            { value: "14다0)", label: "14다0) 청소년수련시설 (300,000㎡)" },
+            { value: "14라0)", label: "14라0) 청소년수련지구 (300,000㎡)" },
+            { value: "14마0)", label: "14마0) 경마장 (250,000㎡)" },
+            { value: "15가1)", label: "15가1) 최종처분시설 중 매립시설 (300,000㎡)" },
+            { value: "15가2)", label: "15가2) 최종처분시설 중 매립시설로 지정폐기물 (50,000㎡)" },
+            { value: "15가3)", label: "15가3) 중간처분시설 중 소각시설 (100톤/일)" },
+            { value: "15가4)", label: "15가4) 시멘트 소성로 (100톤/일)" },
+            { value: "15나1)", label: "15나1) 분뇨처리시설 (100톤/일)" },
+            { value: "15나2)", label: "15나2) 가축분뇨처리시설 (100톤/일)" },
+            { value: "15나3)", label: "15나3) 중간처분시설 음식물류 폐기물처리시설 (100톤/일)" },
+            { value: "16가0)ㄱ", label: "16가0)ㄱ 국방ㆍ군사시설사업 (330,000㎡)" },
+            { value: "16가0)ㄴ", label: "16가0)ㄴ 국방 체육시설(골프장 포함) (250,000㎡)" },
+            { value: "16나1)", label: "16나1) 비행장 신설 (200,000㎡)" },
+            { value: "16나2)", label: "16나2) 활주로 (1㎞)" },
+            { value: "16나3)", label: "16나3) 그 밖의 사업 (200,000㎡)" },
+            { value: "16다1)", label: "16다1) 비행장 신설 (200,000㎡)" },
+            { value: "16다2)", label: "16다2) 활주로 (1㎞)" },
+            { value: "16다3)", label: "16다3) 그 밖의 사업 (200,000㎡)" },
+            { value: "16라0)ㄱ", label: "16라0)ㄱ 해군기지 내 사업(사업 면적기준) (150,000㎡)" },
+            { value: "16라0)ㄴ", label: "16라0)ㄴ 해군기지 내 사업(공유수면 매립 면적기준) (30,000㎡)" },
+            { value: "17가1)", label: "17가1) 광물을 채취하는 사업(상수원보호구역) (20,000㎡)" },
+            { value: "17가2)", label: "17가2) 광물을 채취하는 사업(상수원보호구역 상류 5㎞이내) (50,000㎡)" },
+            { value: "17나1)", label: "17나1) 토석 채취 (100,000㎡)" },
+            { value: "17나2)", label: "17나2) 광물 채굴 (100,000㎡)" },
+            { value: "17다0)", label: "17다0) 채석단지 (200,000㎡)" },
+            { value: "17라1)", label: "17라1) 해안광물 채취(강원도ㆍ경상북도) (20,000㎡)" },
+            { value: "17라2)", label: "17라2) 해안광물 채취(그 밖의 지역) (30,000㎡)" },
+            { value: "17마0)ㄱ", label: "17마0)ㄱ 해안 골재채취 (250,000㎡)" },
+            { value: "17마0)ㄴ", label: "17마0)ㄴ 해안 골재채취 (500,000㎥)" },
+            { value: "17바0)ㄱ", label: "17바0)ㄱ 골재채취 (250,000㎡)" },
+            { value: "17바0)ㄴ", label: "17바0)ㄴ 골재채취 (500,000㎥)" },
+            { value: "17사0)", label: "17사0) 골재채취단지 (200,000㎡)" },
+        ];
+
+        const POST_EIA_QUESTIONS = [
+            {
+                id: "용역명", type: "text",
+                ask: "안녕하세요. AI채팅이 사후환경영향조사 내역서와 과업지시서 작성을 도와드릴게요.\n먼저, 이번 용역의 정식 명칭이 뭔가요?",
+                hint: "과업지시서 표지와 본문에 그대로 들어갑니다.",
+                placeholder: "예: OO지역 개발사업 사후환경영향조사",
+            },
+            {
+                id: "발주기관명", type: "text",
+                ask: "발주하시는 기관(또는 회사) 이름을 알려주세요.",
+                placeholder: "예: OO시청",
+            },
+            {
+                id: "과업대상지", type: "text",
+                ask: "사업 대상지 위치도 알려주세요.",
+                placeholder: "예: OO시 OO동 123번지",
+            },
+            {
+                id: "사업유형", type: "choice",
+                ask: "이 사업은 면(面)사업인가요, 선(線)사업인가요?",
+                hint: "택지·산업단지처럼 '면적'으로 규모를 재는 사업이면 면사업, 도로·철도·송전선로처럼 '길이'로 규모를 재는 사업이면 선사업이에요. 사후환경영향조사는 이 구분에 따라 환산계수 공식 자체가 달라집니다.",
+                choices: [{ label: "면사업 (면적 기준)", value: "면사업" }, { label: "선사업 (길이 기준)", value: "선사업" }],
+            },
+            {
+                id: "진행단계", type: "choice",
+                ask: "지금은 공사중인가요, 운영중인가요?",
+                hint: "환경영향평가 협의 이후 '공사가 진행되는 동안'과 '시설이 완공돼 운영되는 동안' 각각 따로 사후환경영향조사를 하게 돼 있어요.",
+                choices: [{ label: "공사중", value: "공사중" }, { label: "운영중", value: "운영중" }],
+            },
+            {
+                id: "업종코드", type: "select",
+                ask: "이 사업이 환경영향평가법 시행령상 어떤 대상사업 유형에 해당하나요?",
+                hint: "환경영향평가법 시행령 [별표3]이 정한 사업유형별 '기준규모'를 골라주시는 거예요 — 이 숫자(As 또는 Ls) 대비 실제 사업 규모의 비율로 환산계수가 정해져서, 기준규모가 작을수록(규모가 상대적으로 크게 잡힐수록) 조사 투입 인원이 늘어나요.",
+                options: POST_EIA_SCALE_OPTIONS,
+            },
+            {
+                id: "대상면적", type: "number", condition: (a) => a.사업유형 === "면사업",
+                ask: "대상 면적은 몇 ㎡인가요?",
+                placeholder: "예: 300000",
+            },
+            {
+                id: "신설길이", type: "number", condition: (a) => a.사업유형 === "선사업",
+                ask: "신설 구간 길이는 몇 ㎞인가요? (없으면 0)",
+                placeholder: "예: 8",
+            },
+            {
+                id: "확장길이", type: "number", condition: (a) => a.사업유형 === "선사업",
+                ask: "확장 구간 길이는 몇 ㎞인가요? (없으면 0)",
+                hint: "신설길이 + 0.4×확장길이 합산값으로 환산계수를 계산해요.",
+                placeholder: "예: 0",
+            },
+            {
+                id: "조사기간", type: "number",
+                ask: "사후환경영향조사를 몇 년간 수행하나요?",
+                hint: "보정계수 ㉮(조사기간)예요 — 2택1 배율이 아니라 입력한 햇수를 그대로 곱해서 투입 인원을 산정해요(3년이면 3배).",
+                placeholder: "예: 3",
+            },
+            {
+                id: "조사횟수", type: "number",
+                ask: "동ㆍ식물상은 연간 몇 회 조사하나요?",
+                hint: "보정계수 ㉯(조사횟수)예요 — 역시 입력한 횟수를 그대로 곱해요(일반적으로 봄ㆍ가을 2회가 많아요).",
+                placeholder: "예: 2",
+            },
+            {
+                id: "등급", type: "choice",
+                ask: "대상지가 생태ㆍ자연도 1등급 권역이거나 별도관리지역에 해당하나요?",
+                hint: "1등급ㆍ별도관리지역이면 동ㆍ식물상 조사 항목에 1.2배를 곱하고, 2ㆍ3등급 권역이면 보정 없이(1.0배) 계산해요.",
+                choices: [{ label: "아니요, 2ㆍ3등급 권역이에요", value: "2·3등급" }, { label: "네, 1등급/별도관리지역이에요", value: "1등급" }],
+            },
+            {
+                id: "과업기간일수", type: "number",
+                ask: "과업 수행 기간은 며칠인가요?",
+                placeholder: "예: 180",
+            },
+        ];
+
+        // Firestore pumsem_dfs_facility_types_civil/_building 문서 id와 정확히 일치해야 한다
+        // (yongyeok/functions/serviceBlueprint/designSafetyReview/data/facility_types 참고). 난이도
+        // 배수(단순0.8/보통1.0/복잡1.2)는 품셈 원문의 범위(0.7~0.9/0.9~1.1/1.1~1.3) 중간값으로
+        // MVP 확정한 잠정값 — 사용자 확인 필요(2026-12-09).
+        const DFS_CIVIL_FACILITY_OPTIONS = [
+            { value: "01", label: "공동구 - 공동구 (단순)" },
+            { value: "02", label: "교량 - 도로 및 철도교량 - 일반 도로교량 (보통)" },
+            { value: "03", label: "교량 - 도로 및 철도교량 - 사장교ㆍ현수교ㆍ트러스교, 1ㆍ2종시설물 및 특허공법 적용시 (복잡)" },
+            { value: "04", label: "교량 - 도로 및 철도교량 - 복개구조물 (보통)" },
+            { value: "05", label: "교량 - 도로 및 철도교량 - 기타 (보통)" },
+            { value: "06", label: "댐 - 용수전용댐 (복잡)" },
+            { value: "07", label: "댐 - 홍수전용댐 (복잡)" },
+            { value: "08", label: "댐 - 발전용댐 (복잡)" },
+            { value: "09", label: "댐 - 다목적댐 (복잡)" },
+            { value: "10", label: "댐 - 기타 (복잡)" },
+            { value: "11", label: "도로 - 도로 - 일반도로공사 (단순)" },
+            { value: "12", label: "도로 - 도로 - 구조물 복합공종(교량 및 터널포함) (복잡)" },
+            { value: "13", label: "도로 - 도로 - 기타 (단순)" },
+            { value: "14", label: "상하수도 - 상수도 및 하수도 - 일반관로공사 (단순)" },
+            { value: "15", label: "상하수도 - 상수도 및 하수도 - 구조물(수처리시설) 복합공종 (복잡)" },
+            { value: "16", label: "상하수도 - 상수도 및 하수도 - 기타 (단순)" },
+            { value: "17", label: "옹벽 및 절토사면 - 옹벽 (단순)" },
+            { value: "18", label: "옹벽 및 절토사면 - 절토사면 (보통)" },
+            { value: "19", label: "옹벽 및 절토사면 - 기타 (단순)" },
+            { value: "20", label: "철도 - 일반 및 고속철도 (복잡)" },
+            { value: "21", label: "철도 - 지하철 (복잡)" },
+            { value: "22", label: "철도 - 기타 (복잡)" },
+            { value: "23", label: "터널 - 철도터널 (복잡)" },
+            { value: "24", label: "터널 - 도로터널 (복잡)" },
+            { value: "25", label: "터널 - 지하차도 - 일반 지하차도 (보통)" },
+            { value: "26", label: "터널 - 지하차도 - 터널식 공법인 경우 (복잡)" },
+            { value: "27", label: "터널 - 기타 (복잡)" },
+            { value: "28", label: "하천 - 하구둑 (복잡)" },
+            { value: "29", label: "하천 - 방조제 (복잡)" },
+            { value: "30", label: "하천 - 관개수로 (단순)" },
+            { value: "31", label: "하천 - 배수펌프장 (보통)" },
+            { value: "32", label: "하천 - 보 (보통)" },
+            { value: "33", label: "하천 - 수문 및 통문 (보통)" },
+            { value: "34", label: "하천 - 제방(통관/호안) (단순)" },
+            { value: "35", label: "하천 - 기타 (단순)" },
+            { value: "36", label: "항만 - 갑문 (복잡)" },
+            { value: "37", label: "항만 - 계류시설 (복잡)" },
+            { value: "38", label: "항만 - 파제제 (보통)" },
+            { value: "39", label: "항만 - 호안 (보통)" },
+            { value: "40", label: "항만 - 방파제 (보통)" },
+            { value: "41", label: "항만 - 기타 (보통)" },
+            { value: "42", label: "기타 - 부지조성 및 택지개발 (복잡)" },
+            { value: "43", label: "기타 - 간척매립 (단순)" },
+            { value: "44", label: "기타 - 조경 (보통)" },
+        ];
+
+        const DFS_BUILDING_FACILITY_OPTIONS = [
+            { value: "01", label: "1종 - 가설건축물 (단순)" },
+            { value: "02", label: "1종 - 창고시설 - 하역장 (단순)" },
+            { value: "03", label: "1종 - 자동차 관련 시설 - 정비공장ㆍ운전학원ㆍ정비학원 제외 (단순)" },
+            { value: "04", label: "1종 - 동물 및 식물 관련 시설 - 가축용 창고ㆍ관리사ㆍ가축시장ㆍ버섯재배사 (단순)" },
+            { value: "05", label: "1종 - 기타 - 제1종 용도와 유사한 것 (단순)" },
+            { value: "06", label: "2종 - 공작물 - 굴뚝ㆍ옹벽ㆍ고가수조 등 (보통)" },
+            { value: "07", label: "2종 - 단독주택 (보통)" },
+            { value: "08", label: "2종 - 공동주택 (보통)" },
+            { value: "09", label: "2종 - 제1종 근린생활시설 (보통)" },
+            { value: "10", label: "2종 - 제2종 근린생활시설 (보통)" },
+            { value: "11", label: "2종 - 판매시설 (보통)" },
+            { value: "12", label: "2종 - 장례식장 (보통)" },
+            { value: "13", label: "2종 - 교육연구시설 - 도서관 제외 (보통)" },
+            { value: "14", label: "2종 - 노유자시설 (보통)" },
+            { value: "15", label: "2종 - 수련시설 (보통)" },
+            { value: "16", label: "2종 - 업무시설 (보통)" },
+            { value: "17", label: "2종 - 숙박시설 - 관광숙박시설 제외 (보통)" },
+            { value: "18", label: "2종 - 위락시설 (보통)" },
+            { value: "19", label: "2종 - 공장 (보통)" },
+            { value: "20", label: "2종 - 창고시설 - 냉장ㆍ냉동창고 포함 (보통)" },
+            { value: "21", label: "2종 - 위험물 저장 및 처리시설 (보통)" },
+            { value: "22", label: "2종 - 자동차 관련 시설 - 정비공장ㆍ운전학원ㆍ정비학원 (보통)" },
+            { value: "23", label: "2종 - 동물 및 식물 관련 시설 (보통)" },
+            { value: "24", label: "2종 - 분뇨 및 쓰레기처리시설 (보통)" },
+            { value: "25", label: "2종 - 교정 및 군사시설 (보통)" },
+            { value: "26", label: "2종 - 묘지 관련 시설 - 화장장 제외 (보통)" },
+            { value: "27", label: "2종 - 관광휴게시설 - 관망탑 제외 (보통)" },
+            { value: "28", label: "2종 - 기타 - 제2종 용도와 유사한 것 (보통)" },
+            { value: "29", label: "3종 - 문화 및 집회시설 (복잡)" },
+            { value: "30", label: "3종 - 운수시설 - 철도ㆍ공항ㆍ항만ㆍ종합여객시설 등 (복잡)" },
+            { value: "31", label: "3종 - 의료시설 (복잡)" },
+            { value: "32", label: "3종 - 교육연구시설 - 도서관 (복잡)" },
+            { value: "33", label: "3종 - 운동시설 (복잡)" },
+            { value: "34", label: "3종 - 숙박시설 - 관광숙박시설 (복잡)" },
+            { value: "35", label: "3종 - 발전시설 - 발전소ㆍ집단에너지 공급시설 포함 (복잡)" },
+            { value: "36", label: "3종 - 방송통신시설 - 방송ㆍ통신시설, 촬영시설 (복잡)" },
+            { value: "37", label: "3종 - 묘지관련시설 - 화장장 (복잡)" },
+            { value: "38", label: "3종 - 관광휴게시설 - 관망탑 (복잡)" },
+            { value: "39", label: "3종 - 기타 - 제3종 용도와 유사한 것 (복잡)" },
+        ];
+
+        const DFS_QUESTIONS = [
+            {
+                id: "용역명", type: "text",
+                ask: "안녕하세요. AI채팅이 설계의 안전성 검토(DFS) 내역서와 과업지시서 작성을 도와드릴게요.\n먼저, 이번 용역의 정식 명칭이 뭔가요?",
+                hint: "과업지시서 표지와 본문에 그대로 들어갑니다.",
+                placeholder: "예: OO지구 교량 설계 안전성 검토",
+            },
+            {
+                id: "발주기관명", type: "text",
+                ask: "발주하시는 기관(또는 회사) 이름을 알려주세요.",
+                placeholder: "예: OO시청",
+            },
+            {
+                id: "과업대상지", type: "text",
+                ask: "사업 대상지 위치도 알려주세요.",
+                placeholder: "예: OO시 OO동 123번지",
+            },
+            {
+                id: "분야", type: "choice",
+                ask: "토목분야인가요, 건축분야인가요?",
+                hint: "토목은 「건설산업기본법」, 건축은 「건축사법」에 근거해 설계를 수행할 때 적용하는 품셈이 달라요.",
+                choices: [{ label: "토목분야", value: "토목" }, { label: "건축분야", value: "건축" }],
+            },
+            {
+                id: "시설물유형ID", type: "select", condition: (a) => a.분야 === "토목",
+                ask: "시설물의 종류를 골라주세요.",
+                hint: "보정계수 ㉮(시설물의 종류)예요 — 시설물이 복잡할수록(단순 0.8배/보통 1.0배/복잡 1.2배, 잠정값) 검토 투입 인원이 늘어나요.",
+                options: DFS_CIVIL_FACILITY_OPTIONS,
+            },
+            {
+                id: "시설물유형ID", type: "select", condition: (a) => a.분야 === "건축",
+                ask: "건축물 용도를 골라주세요.",
+                hint: "보정계수 ㉮(시설물의 종류)예요 — 「건축법 시행령」 1ㆍ2ㆍ3종 분류에 따라 단순 0.8배/보통 1.0배/복잡 1.2배(잠정값)가 적용돼요.",
+                options: DFS_BUILDING_FACILITY_OPTIONS,
+            },
+            {
+                id: "공사비", type: "number",
+                ask: "공사비는 얼마인가요? (억원 단위)",
+                hint: "발주청의 공사비 총 예정금액(자재대 포함) 중 용지비ㆍ보상비ㆍ법률 수속비ㆍ부가가치세를 제외한 금액이에요. 이 숫자로 환산계수②가 정해져요.",
+                placeholder: "예: 120",
+            },
+            {
+                id: "교육협의횟수", type: "number",
+                ask: "관계자 교육ㆍ협의는 몇 회 진행하나요?",
+                hint: "보정계수 ㉯(교육 및 협의)예요 — 입력한 횟수를 그대로 곱해서 산정해요.",
+                placeholder: "예: 3",
+            },
+            {
+                id: "과업기간일수", type: "number",
+                ask: "과업 수행 기간은 며칠인가요?",
+                placeholder: "예: 90",
+            },
+        ];
+
         const SERVICES = {
             environment: {
-                label: "환경영향평가",
+                label: "소규모 환경영향평가",
                 questions: ENV_QUESTIONS,
                 calcFn: calculateEnvironmentalFee,
                 genFn: generateEnvironmentalDocuments,
@@ -260,7 +813,7 @@
                     area: a.area, 과업기간일수: a.과업기간일수,
                     corrections: { 가: a.보정가, 나: a.보정나, 다: a.보정다, 라: a.보정라 },
                 }),
-                fileSuffix: "환경영향평가",
+                fileSuffix: "소규모환경영향평가",
             },
             traffic: {
                 label: "교통영향평가",
@@ -298,6 +851,72 @@
                 }),
                 fileSuffix: "상수도관망세척",
                 supportsExtraRequirements: false, // 과업지시서 추가조항 삽입(anchor) 기능은 이 바구니엔 아직 없음
+            },
+            road_detail: {
+                label: "도로 실시설계",
+                questions: ROAD_DETAIL_QUESTIONS,
+                calcFn: calculateRoadDetailFee,
+                genFn: generateRoadDetailDocuments,
+                buildCalcInput: (a) => ({
+                    노선연장: a.노선연장, 도로등급: a.도로등급, 공사성격: a.공사성격, 지역특성: a.지역특성, 차로수: a.차로수,
+                    BIM적용: a.BIM적용,
+                    교량있음: a.교량있음,
+                    교량연장: { A50: a.교량연장50 || 0, B20to50: a.교량연장20to50 || 0, C20under: a.교량연장20미만 || 0 },
+                    교량개소: { D50: a.교량개소50 || 0, E20to50: a.교량개소20to50 || 0, F20under: a.교량개소20미만 || 0 },
+                    터널있음: a.터널있음,
+                    터널연장: { G1: a.터널연장1 || 0, H2: a.터널연장2 || 0, I3: a.터널연장3 || 0 },
+                    터널개소: { J1: a.터널개소1 || 0, K2: a.터널개소2 || 0, L3: a.터널개소3 || 0 },
+                    연약지반연장: a.연약지반있음 ? (a.연약지반연장 || 0) : 0,
+                    지하차도포함: a.지하차도포함,
+                }),
+                buildGenInput: (a) => ({
+                    용역명: a.용역명, 발주기관명: a.발주기관명, 과업대상지: a.과업대상지, 과업기간일수: a.과업기간일수,
+                    노선연장: a.노선연장, 도로등급: a.도로등급, 공사성격: a.공사성격, 지역특성: a.지역특성, 차로수: a.차로수,
+                    BIM적용: a.BIM적용,
+                    교량있음: a.교량있음,
+                    교량연장: { A50: a.교량연장50 || 0, B20to50: a.교량연장20to50 || 0, C20under: a.교량연장20미만 || 0 },
+                    교량개소: { D50: a.교량개소50 || 0, E20to50: a.교량개소20to50 || 0, F20under: a.교량개소20미만 || 0 },
+                    터널있음: a.터널있음,
+                    터널연장: { G1: a.터널연장1 || 0, H2: a.터널연장2 || 0, I3: a.터널연장3 || 0 },
+                    터널개소: { J1: a.터널개소1 || 0, K2: a.터널개소2 || 0, L3: a.터널개소3 || 0 },
+                    연약지반연장: a.연약지반있음 ? (a.연약지반연장 || 0) : 0,
+                    지하차도포함: a.지하차도포함,
+                }),
+                fileSuffix: "도로실시설계",
+                supportsExtraRequirements: false, // 과업지시서 추가조항 삽입 기능은 이 바구니엔 아직 없음
+                useSidePanel: true, // 질문이 많은 바구니(교량·터널 둘 다 있으면 25개 안팎) — 보조창(문진표) 사용
+            },
+            post_eia: {
+                label: "사후환경영향조사",
+                questions: POST_EIA_QUESTIONS,
+                calcFn: calculatePostEnvironmentalMonitoringFee,
+                genFn: generatePostEnvironmentalMonitoringDocuments,
+                buildCalcInput: (a) => ({
+                    사업유형: a.사업유형, 진행단계: a.진행단계, 업종코드: a.업종코드,
+                    대상면적: a.대상면적, 신설길이: a.신설길이, 확장길이: a.확장길이,
+                    조사기간: a.조사기간, 조사횟수: a.조사횟수, 등급: a.등급,
+                }),
+                buildGenInput: (a) => ({
+                    용역명: a.용역명, 발주기관명: a.발주기관명, 과업대상지: a.과업대상지, 과업기간일수: a.과업기간일수,
+                    사업유형: a.사업유형, 진행단계: a.진행단계, 업종코드: a.업종코드,
+                    대상면적: a.대상면적, 신설길이: a.신설길이, 확장길이: a.확장길이,
+                    조사기간: a.조사기간, 조사횟수: a.조사횟수, 등급: a.등급,
+                }),
+                fileSuffix: "사후환경영향조사",
+                supportsExtraRequirements: false, // 과업지시서 추가조항 삽입 기능은 이 바구니엔 아직 없음
+            },
+            design_safety_review: {
+                label: "설계의 안전성 검토",
+                questions: DFS_QUESTIONS,
+                calcFn: calculateDesignSafetyReviewFee,
+                genFn: generateDesignSafetyReviewDocuments,
+                buildCalcInput: (a) => ({ 분야: a.분야, 공사비: a.공사비, 시설물유형ID: a.시설물유형ID, 교육협의횟수: a.교육협의횟수 }),
+                buildGenInput: (a) => ({
+                    용역명: a.용역명, 발주기관명: a.발주기관명, 과업대상지: a.과업대상지, 과업기간일수: a.과업기간일수,
+                    분야: a.분야, 공사비: a.공사비, 시설물유형ID: a.시설물유형ID, 교육협의횟수: a.교육협의횟수,
+                }),
+                fileSuffix: "설계의안전성검토",
+                supportsExtraRequirements: false, // 과업지시서 추가조항 삽입 기능은 이 바구니엔 아직 없음
             },
         };
 
@@ -345,7 +964,9 @@
             pendingMode = null;
             lastTechnicalRows = [];
             extraRequirementItems = [];
+            lastAskedQuestionId = null;
             for (const k of Object.keys(answers)) delete answers[k];
+            renderSidePanel();
             askServiceChoice();
         }
 
@@ -368,7 +989,6 @@
                     appendBubble('user', escapeHtml(svc.label));
                     currentService = key;
                     QUESTIONS = svc.questions;
-                    qIndex = 0;
                     askQuestion();
                 });
                 row.appendChild(btn);
@@ -377,9 +997,31 @@
             scrollToBottom();
         }
 
+        // "다음으로 물어야 할 질문"을 매번 answers 상태에서 새로 찾는다(고정된 qIndex++ 방식이
+        // 아님) — 조건부 질문(q.condition이 false면 건너뜀)과, 보조창에서 순서와 상관없이 먼저
+        // 답해버리는 경우를 둘 다 한 함수로 처리한다. 이렇게 "상태는 하나"로 설계해두면 대화창과
+        // 보조창이 서로 어긋날 일이 없다(§보조창 프로토타입과 같은 원리, 2026-12-06).
+        function findNextQuestionIndex() {
+            for (let i = 0; i < QUESTIONS.length; i++) {
+                const q = QUESTIONS[i];
+                if (q.condition && !q.condition(answers)) continue;
+                if (answers[q.id] === undefined) return i;
+            }
+            return -1;
+        }
+
+        let lastAskedQuestionId = null;
+
         function askQuestion() {
+            qIndex = findNextQuestionIndex();
+            renderSidePanel();
+            if (qIndex === -1) { runPreview(); return; }
             const q = QUESTIONS[qIndex];
-            if (!q) { runPreview(); return; }
+
+            // 보조창에서 "지금 묻는 질문"이 아닌 다른(뒤쪽) 질문에 먼저 답했을 때는, 대화창에
+            // 같은 질문을 또 띄우지 않는다 — 이미 화면에 떠 있는 버튼이 그대로 유효하기 때문.
+            if (q.id === lastAskedQuestionId) return;
+            lastAskedQuestionId = q.id;
 
             const text = `${escapeHtml(q.ask).replace(/\n/g, '<br>')}` +
                 (q.hint ? `<div style="margin-top:6px;font-size:14px;line-height:1.5;color:var(--ink-muted);">${escapeHtml(q.hint)}</div>` : '');
@@ -414,8 +1056,9 @@
                 select.appendChild(placeholderOpt);
                 q.options.forEach((opt) => {
                     const o = document.createElement('option');
-                    o.value = opt;
-                    o.textContent = opt;
+                    // options는 문자열(label=value 그대로) 또는 {value,label}(화면엔 label, 제출은 value) 둘 다 지원한다.
+                    o.value = (opt && typeof opt === 'object') ? opt.value : opt;
+                    o.textContent = (opt && typeof opt === 'object') ? opt.label : opt;
                     select.appendChild(o);
                 });
                 const okBtn = document.createElement('button');
@@ -424,7 +1067,8 @@
                 okBtn.textContent = '확인';
                 okBtn.addEventListener('click', () => {
                     if (!select.value) return;
-                    submitAnswer(q, select.value, select.value, row);
+                    const label = select.options[select.selectedIndex].textContent;
+                    submitAnswer(q, select.value, label, row);
                 });
                 row.appendChild(select);
                 row.appendChild(okBtn);
@@ -440,9 +1084,115 @@
             if (choiceRow) choiceRow.remove();
             appendBubble('user', escapeHtml(label));
             answers[q.id] = value;
-            qIndex++;
             askQuestion();
         }
+
+        // 보조창에서 직접 클릭/입력했을 때 — 대화창에도 "답변하셨습니다" 메시지를 에코하고,
+        // 나머지는 submitAnswer와 똑같이(단, 화면에 이미 떠 있는 선택지 버튼은 안 건드림).
+        function submitAnswerFromPanel(q, value, label) {
+            answers[q.id] = value;
+            const firstLine = q.ask.split('\n')[0];
+            appendBubble('user', escapeHtml(`${firstLine} → ${label}`));
+            askQuestion();
+        }
+
+        function renderSidePanel() {
+            const svc = currentService ? SERVICES[currentService] : null;
+            const panel = $('sidePanel');
+            if (!svc || !svc.useSidePanel) {
+                panel.classList.add('hidden');
+                return;
+            }
+            panel.classList.remove('hidden');
+
+            const visible = QUESTIONS.filter((q) => !q.condition || q.condition(answers));
+            const body = $('panelBody');
+            body.innerHTML = '';
+            visible.forEach((q) => {
+                const answered = answers[q.id] !== undefined;
+                const group = document.createElement('div');
+                group.className = 'q-group' + (answered ? ' answered' : '') + (QUESTIONS[qIndex] === q ? ' current' : '');
+
+                const label = document.createElement('div');
+                label.className = 'q-label';
+                label.innerHTML = (answered ? '<span class="done-mark">✓</span>' : '') + escapeHtml(q.ask.split('\n')[0]);
+                group.appendChild(label);
+
+                if (q.type === 'choice') {
+                    const row = document.createElement('div');
+                    row.className = 'choice-row';
+                    q.choices.forEach((c) => {
+                        const chip = document.createElement('div');
+                        chip.className = 'choice-chip' + (answers[q.id] === c.value ? ' selected' : '');
+                        chip.textContent = c.label;
+                        chip.addEventListener('click', () => submitAnswerFromPanel(q, c.value, c.label));
+                        row.appendChild(chip);
+                    });
+                    group.appendChild(row);
+                } else if (q.type === 'select') {
+                    const row = document.createElement('div');
+                    row.className = 'choice-row';
+                    const select = document.createElement('select');
+                    select.className = 'input';
+                    const placeholderOpt = document.createElement('option');
+                    placeholderOpt.textContent = '선택';
+                    placeholderOpt.value = '';
+                    select.appendChild(placeholderOpt);
+                    q.options.forEach((opt) => {
+                        const o = document.createElement('option');
+                        const value = (opt && typeof opt === 'object') ? opt.value : opt;
+                        const label = (opt && typeof opt === 'object') ? opt.label : opt;
+                        o.value = value; o.textContent = label;
+                        if (answers[q.id] === value) o.selected = true;
+                        select.appendChild(o);
+                    });
+                    select.addEventListener('change', () => {
+                        if (!select.value) return;
+                        const label = select.options[select.selectedIndex].textContent;
+                        submitAnswerFromPanel(q, select.value, label);
+                    });
+                    row.appendChild(select);
+                    group.appendChild(row);
+                } else {
+                    const input = document.createElement('input');
+                    input.className = 'num-input';
+                    input.type = q.type === 'number' ? 'number' : 'text';
+                    input.placeholder = q.placeholder || '';
+                    input.value = answers[q.id] ?? '';
+                    input.addEventListener('change', () => {
+                        const raw = input.value.trim();
+                        if (!raw) return;
+                        if (q.type === 'number') {
+                            const n = Number(raw);
+                            if (!Number.isFinite(n)) return;
+                            submitAnswerFromPanel(q, n, raw);
+                        } else {
+                            submitAnswerFromPanel(q, raw, raw);
+                        }
+                    });
+                    group.appendChild(input);
+                }
+                body.appendChild(group);
+            });
+
+            const total = visible.length;
+            const done = visible.filter((q) => answers[q.id] !== undefined).length;
+            $('panelProgressBar').style.width = `${total ? (done / total * 100) : 0}%`;
+            $('panelFooter').textContent = `${done} / ${total} 문항 완료`;
+        }
+
+        (function initSidePanelResizer() {
+            const panel = $('sidePanel');
+            const handle = $('sidePanelResizer');
+            let dragging = false;
+            handle.addEventListener('mousedown', () => { dragging = true; document.body.style.userSelect = 'none'; });
+            window.addEventListener('mousemove', (e) => {
+                if (!dragging) return;
+                const newWidth = window.innerWidth - e.clientX;
+                panel.style.width = Math.min(640, Math.max(300, newWidth)) + 'px';
+            });
+            window.addEventListener('mouseup', () => { dragging = false; document.body.style.userSelect = ''; });
+        })();
 
         function handleTextSubmit() {
             const raw = inputEl.value.trim();
