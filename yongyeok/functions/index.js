@@ -191,6 +191,238 @@ exports.explainTerm = onCall(
   }
 );
 
+// ── 이용권(사용 횟수) + 추천 적립 ──────────────────────────────────────────
+// 가입 시 5회를 공짜로 주고, 추천 1건이 확정될 때마다 추천인에게 3회씩 더 준다(상한 없음 —
+// 지금은 수익보다 사용자 확산이 우선이라는 방침, 2026-12-10). 생성(generate*Documents) 쪽
+// 소진은 Firestore 트랜잭션으로 막아서, 브라우저 콘솔로 숫자를 조작해도 서버가 다시 깎는다.
+const USERS_COLLECTION = "users";
+const DEFAULT_GENERATIONS = 5;
+const REFERRAL_BONUS = 3;
+
+function randomReferralCode() {
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // 0/O, 1/I처럼 헷갈리는 글자는 제외
+  let s = "";
+  for (let i = 0; i < 6; i++) s += chars[Math.floor(Math.random() * chars.length)];
+  return `WB-${s}`;
+}
+
+// generate*Documents 맨 앞에서 호출 — 남은 이용권이 없으면 여기서 막는다.
+async function consumeGeneration(uid) {
+  const db = admin.firestore();
+  const ref = db.collection(USERS_COLLECTION).doc(uid);
+  await db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    const remaining = snap.exists ? Number(snap.data().generationsRemaining) || 0 : 0;
+    if (!snap.exists || remaining <= 0) {
+      throw new HttpsError(
+        "resource-exhausted",
+        "이용권을 모두 사용했어요. 친구를 추천하면 3회씩 더 받을 수 있어요(계정 설정 탭에서 추천 링크를 확인해보세요)."
+      );
+    }
+    tx.update(ref, { generationsRemaining: remaining - 1 });
+  });
+}
+
+// 로그인/가입 직후마다 호출(존재하면 아무것도 안 바꾸고 그대로 반환 — 멱등). 가입 시점에만
+// refCode(추천 링크의 ?ref=값)를 pendingReferralCode로 잠깐 저장해두고, 실제 적립은
+// confirmReferral에서 사용자가 버튼을 눌러야 일어난다.
+exports.ensureUserProfile = onCall({ memory: "256MiB", timeoutSeconds: 30 }, async (request) => {
+  const uid = request.auth && request.auth.uid;
+  if (!uid) throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
+  const email = (request.auth.token && request.auth.token.email) || "";
+  const refCode = String((request.data || {}).refCode || "").trim().toUpperCase() || null;
+
+  const db = admin.firestore();
+  const ref = db.collection(USERS_COLLECTION).doc(uid);
+
+  const profile = await db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (snap.exists) return snap.data();
+
+    let code = randomReferralCode();
+    const dupe = await db.collection(USERS_COLLECTION).where("referralCode", "==", code).limit(1).get();
+    if (!dupe.empty) code = randomReferralCode() + Math.floor(Math.random() * 10);
+
+    // 자기 자신을 추천한 경우 막는 건 여기서 할 수 없다(방금 만든 code와 비교해봐야
+    // 의미가 없음 — 둘 다 무작위라 거의 항상 다름) — 실제 자기추천 차단은 confirmReferral이
+    // "코드 주인의 uid === 확인하는 사람의 uid"로 검증한다(2026-12-11, 코드 리뷰에서
+    // 여기 있던 무의미한 비교를 제거함).
+    const pendingReferralCode = refCode || null;
+    const data = {
+      email,
+      generationsRemaining: DEFAULT_GENERATIONS,
+      generationsEarnedTotal: DEFAULT_GENERATIONS,
+      referralCode: code,
+      referredByUid: null,
+      referralConfirmedAt: null,
+      pendingReferralCode,
+      referralDeclined: false,
+      unseenReferralBonus: 0,
+      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    };
+    tx.set(ref, data);
+    return data;
+  });
+
+  return { profile };
+});
+
+exports.getMyProfile = onCall({ memory: "256MiB", timeoutSeconds: 30 }, async (request) => {
+  const uid = request.auth && request.auth.uid;
+  if (!uid) throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
+  const snap = await admin.firestore().collection(USERS_COLLECTION).doc(uid).get();
+  if (!snap.exists) throw new HttpsError("not-found", "계정 정보를 찾을 수 없어요. 새로고침 후 다시 시도해주세요.");
+  return { profile: snap.data() };
+});
+
+// 피추천인이 "확인" 버튼을 눌렀을 때만 호출됨 — 추천인에게 +3, 피추천인은 한 번만 확정 가능
+// (referralConfirmedAt이 이미 있으면 다시 호출돼도 중복 적립 안 되게 조용히 멈춤).
+exports.confirmReferral = onCall({ memory: "256MiB", timeoutSeconds: 30 }, async (request) => {
+  const uid = request.auth && request.auth.uid;
+  if (!uid) throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
+
+  const db = admin.firestore();
+  const myRef = db.collection(USERS_COLLECTION).doc(uid);
+
+  return db.runTransaction(async (tx) => {
+    const mySnap = await tx.get(myRef);
+    if (!mySnap.exists) throw new HttpsError("not-found", "계정 정보를 찾을 수 없어요.");
+    const me = mySnap.data();
+    if (me.referralConfirmedAt) return { already: true };
+    const code = me.pendingReferralCode;
+    if (!code) throw new HttpsError("failed-precondition", "확인할 추천이 없어요.");
+
+    // referralCode→uid 조회 자체는 코드가 바뀌지 않으니 트랜잭션 밖에서 해도 되지만, 그 문서의
+    // generationsRemaining 등 "바뀌는 값"은 반드시 tx.get으로 읽어야 한다 — 그래야 두 명이
+    // 동시에 같은 추천인을 확인해도(동시에 여러 친구가 가입 확인) Firestore가 충돌을 감지해서
+    // 재시도하고, 나중 쓰기가 먼저 쓰기를 덮어써 적립이 누락되는 일이 없다(2026-12-11, 코드
+    // 리뷰에서 발견 — 기존엔 found.docs[0].data()로 비-트랜잭션 스냅샷을 그대로 썼었음).
+    const found = await db.collection(USERS_COLLECTION).where("referralCode", "==", code).limit(1).get();
+    if (found.empty || found.docs[0].id === uid) {
+      tx.update(myRef, { pendingReferralCode: null });
+      throw new HttpsError("failed-precondition", "유효하지 않은 추천 코드예요.");
+    }
+    const referrerRef = found.docs[0].ref;
+    const referrerSnap = await tx.get(referrerRef);
+    const referrer = referrerSnap.data();
+
+    tx.update(referrerRef, {
+      generationsRemaining: (Number(referrer.generationsRemaining) || 0) + REFERRAL_BONUS,
+      generationsEarnedTotal: (Number(referrer.generationsEarnedTotal) || 0) + REFERRAL_BONUS,
+      unseenReferralBonus: (Number(referrer.unseenReferralBonus) || 0) + 1,
+    });
+    tx.update(myRef, {
+      referredByUid: referrerRef.id,
+      referralConfirmedAt: admin.firestore.FieldValue.serverTimestamp(),
+      pendingReferralCode: null,
+    });
+    return { already: false, bonus: REFERRAL_BONUS };
+  });
+});
+
+exports.declineReferral = onCall({ memory: "256MiB", timeoutSeconds: 30 }, async (request) => {
+  const uid = request.auth && request.auth.uid;
+  if (!uid) throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
+  await admin.firestore().collection(USERS_COLLECTION).doc(uid).update({
+    pendingReferralCode: null,
+    referralDeclined: true,
+  });
+  return { ok: true };
+});
+
+// 추천인이 "친구가 추천을 확인해서 이용권을 받았다"는 알림을 한 번 본 뒤 호출 — 다음 방문에
+// 똑같은 알림이 또 뜨지 않게 한다.
+exports.acknowledgeReferralBonus = onCall({ memory: "256MiB", timeoutSeconds: 30 }, async (request) => {
+  const uid = request.auth && request.auth.uid;
+  if (!uid) throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
+  await admin.firestore().collection(USERS_COLLECTION).doc(uid).update({ unseenReferralBonus: 0 });
+  return { ok: true };
+});
+
+// ── 자연어로 "어떤 용역인지" 추천 ────────────────────────────────────────────
+// 바구니가 계속 늘어나면 버튼을 쭉 나열하는 방식은 감당이 안 돼서, 사용자가 짧은 설명이든
+// 발주기관 지침 문서 전체든 자유롭게 던지면 그 안에서 가장 가까운 품셈 후보를 골라준다.
+// 후보 목록은 클라이언트(chat.html의 SERVICES)가 그대로 넘겨준다 — 품셈이 늘어나도 여기
+// 함수는 안 건드려도 되게.
+exports.classifyServiceRequest = onCall(
+  { secrets: [ONEPORT_API_KEY], memory: "256MiB", timeoutSeconds: 30 },
+  async (request) => {
+    const uid = request.auth && request.auth.uid;
+    if (!uid) throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
+
+    const data = request.data || {};
+    const 설명 = String(data.설명 || "").trim();
+    if (!설명) throw new HttpsError("invalid-argument", "어떤 용역인지 설명해주세요.");
+    if (설명.length > 8000) {
+      throw new HttpsError("invalid-argument", "설명이 너무 길어요(8000자 이내로 줄여주세요).");
+    }
+
+    const 후보 = Array.isArray(data.후보) ? data.후보 : [];
+    const 정제후보 = 후보
+      .map((c) => ({
+        key: String((c && c.key) || "").trim(),
+        label: String((c && c.label) || "").trim(),
+        설명: String((c && c.설명) || "").trim(),
+      }))
+      .filter((c) => c.key && c.label)
+      .slice(0, 30);
+    if (!정제후보.length) {
+      throw new HttpsError("invalid-argument", "비교할 품셈 목록이 없어요.");
+    }
+
+    const OpenAI = require("openai");
+    const openai = new OpenAI({ apiKey: ONEPORT_API_KEY.value(), baseURL: ONEPORT_BASE_URL });
+
+    const 후보설명 = 정제후보
+      .map((c) => `- key: "${c.key}" / 이름: ${c.label}${c.설명 ? ` / 설명: ${c.설명}` : ""}`)
+      .join("\n");
+
+    const completion = await openai.chat.completions.create({
+      model: "gpt-4o-mini",
+      response_format: { type: "json_object" },
+      messages: [
+        {
+          role: "system",
+          content:
+            "너는 '용역청사진'이라는 엔지니어링 용역 산출내역서 작성 서비스의 상담원이다. " +
+            "사용자가 어떤 용역을 하려는지 자유롭게 설명하거나(짧은 한두 문장일 수도 있고, 발주기관 " +
+            "공고문·지침 문서 전체일 수도 있다), 그 내용을 보고 아래 '후보 목록' 중 어느 품셈에 해당하는지 " +
+            "골라야 한다.\n\n후보 목록:\n" +
+            후보설명 +
+            "\n\n규칙:\n" +
+            "1. 반드시 후보 목록에 있는 key만 써라 — 목록에 없는 key를 지어내지 마라.\n" +
+            "2. confidence는 0~1 사이 숫자로, 애매하면 낮게 줘라.\n" +
+            "3. 해당할 만한 후보가 전혀 없으면 candidates를 빈 배열로 반환해라 — 억지로 끼워 맞추지 마라.\n" +
+            "4. 최대 3개까지만, confidence 높은 순으로 반환해라.\n" +
+            '5. 응답은 반드시 {"candidates":[{"key":"...","confidence":0.0,"reason":"한 줄 이유"}]} 형태의 JSON으로만 답하라.',
+        },
+        { role: "user", content: 설명 },
+      ],
+    });
+
+    let parsed;
+    try {
+      parsed = JSON.parse(completion.choices[0].message.content);
+    } catch {
+      throw new HttpsError("internal", "AI 응답을 해석하지 못했어요. 다시 시도해주세요.");
+    }
+
+    const 허용키 = new Set(정제후보.map((c) => c.key));
+    const candidates = Array.isArray(parsed.candidates)
+      ? parsed.candidates
+          .map((c) => ({
+            key: String((c && c.key) || ""),
+            confidence: Math.max(0, Math.min(1, Number(c && c.confidence) || 0)),
+            reason: String((c && c.reason) || "").trim().slice(0, 200),
+          }))
+          .filter((c) => 허용키.has(c.key))
+          .slice(0, 3)
+      : [];
+
+    return { candidates };
+  }
+);
+
 // 과업지시서(hwpx) 본문에 "추가 요구사항" 조항을 끼워넣을 때 쓰는 문단 XML 조각.
 // 기존 문단을 그대로 복제하는 방식이다 — 원본 .hwpx가 문단마다 paraPrIDRef(문단서식)·charPrIDRef
 // (글자서식)를 id="0"으로 공유하고 있어서(한글 프로그램이 내보낸 그대로), 같은 서식 참조값을 쓰는
@@ -710,6 +942,9 @@ exports.generateEnvironmentalDocuments = onCall({ memory: "512MiB", timeoutSecon
 
   const input = assertEnvInput(data);
   const { criteriaRows, wageByGrade, criteriaResult, labor, statement } = await runEnvironmentCalculation(input);
+  // 입력 검증·계산이 전부 끝난 뒤에만 이용권을 소진한다 — 검증 실패로 어차피 문서가 안 나올
+  // 요청 때문에 이용권만 날아가는 일이 없게(2026-12-11, 코드 리뷰에서 발견).
+  await consumeGeneration(uid);
 
   const 면적표시 = environmentCalc.formatArea(input.area);
   const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
@@ -965,6 +1200,7 @@ exports.generateTrafficImpactDocuments = onCall({ memory: "512MiB", timeoutSecon
 
   const input = assertTrafficInput(data);
   const { criteriaRows, wageByGrade, criteriaResult, labor, statement, alpha, beta, alphaBeta, Y } = await runTrafficCalculation(input);
+  await consumeGeneration(uid);
 
   const 면적표시 = environmentCalc.formatArea(input.사업면적);
   const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
@@ -1277,6 +1513,7 @@ exports.generatePipeCleaningDocuments = onCall({ memory: "512MiB", timeoutSecond
 
   const input = assertPipeCleaningInput(data);
   const { criteriaRows, wageByGrade, criteriaResult, labor, statement } = await runPipeCleaningCalculation(input);
+  await consumeGeneration(uid);
 
   const 세척연장표시 = pipeCleaningCalc.formatLength(input.세척연장);
   const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
@@ -1600,6 +1837,7 @@ exports.generateRoadDetailDocuments = onCall({ memory: "512MiB", timeoutSeconds:
 
   const input = assertRoadDetailInput(data);
   const { criteriaRows, wageByGrade, criteriaResult, labor, statement } = await runRoadDetailCalculation(input);
+  await consumeGeneration(uid);
 
   const 노선연장표시 = roadDetailCalc.formatLength(input.노선연장);
   const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
@@ -1919,6 +2157,7 @@ exports.generatePostEnvironmentalMonitoringDocuments = onCall({ memory: "512MiB"
 
   const input = assertPostEiaInput(data);
   const { criteriaRows, wageByGrade, criteriaResult, labor, statement, threshold } = await runPostEiaCalculation(input);
+  await consumeGeneration(uid);
 
   const 규모표시 = postEiaCalc.formatScale(input.variant, input.scale);
   const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
@@ -2197,6 +2436,7 @@ exports.generateDesignSafetyReviewDocuments = onCall({ memory: "512MiB", timeout
 
   const input = assertDfsInput(data);
   const { criteriaRows, wageByGrade, criteriaResult, labor, statement, facilityType } = await runDfsCalculation(input);
+  await consumeGeneration(uid);
 
   const 공사비표시 = dfsCalc.formatConstructionCost(input.공사비);
   const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
@@ -2536,6 +2776,7 @@ exports.generateWaterworksDocuments = onCall({ memory: "512MiB", timeoutSeconds:
 
   const input = assertWaterworksInput(data);
   const { criteriaRows, wageByGrade, criteriaResult, labor, statement } = await runWaterworksCalculation(input);
+  await consumeGeneration(uid);
 
   const 시설용량표시 = waterworksCalc.formatCapacity(waterworksCalc.deriveCapacity(input));
   const 관로연장표시 = waterworksCalc.formatLength(input.관로연장);
@@ -2544,6 +2785,630 @@ exports.generateWaterworksDocuments = onCall({ memory: "512MiB", timeoutSeconds:
   const [xlsxBuf, hwpxBuf] = await Promise.all([
     buildWaterworksExcel({ 용역명, 발주기관명, 과업대상지, 시설용량표시, 관로연장표시, 과업기간표시, input, criteriaRows, wageByGrade, criteriaResult, labor, statement }),
     buildWaterworksDirective({ variant: input.variant, 용역명, 발주기관명, 과업대상지, 시설용량표시, 관로연장표시, 과업기간표시, input }),
+  ]);
+
+  return {
+    fileBaseName: 용역명,
+    도급예정액: statement.도급예정액,
+    statement,
+    xlsxBase64: xlsxBuf.toString("base64"),
+    hwpxBase64: hwpxBuf.toString("base64"),
+  };
+});
+
+// ── 복합 용역: 여러 품셈을 하나의 산출내역서·과업지시서로 묶기(최대 3개, 2026-12-10) ──────
+// 노임단가(8)·보험료(9) 탭은 완전히 공통이고, 제경비(110%)·기술료(20%)·부가세(10%)율이
+// 전 품목 공통이라(computeStatement가 어느 바구니에서나 같은 기본값을 쓴다는 걸 확인함),
+// "품목별로 매겨서 더한 값"과 "인건비를 전부 합친 다음 한 번에 매긴 값"이 수학적으로
+// 같다 — 그래서 품목별 직접인건비·직접경비만 더하고, 제경비 이후는 전체 금액에 한 번만
+// computeStatement를 돌리면 된다. 보험료(손해공제비)는 공제조합 실견적을 받기 전까지
+// 총금액(소계) 기준 0.432%를 임시 기본값으로 둔다(기존 단일 품목과 동일한 공제율 — 사용자
+// 확정, 2026-12-10).
+//
+// 각 어댑터(prepare*Item)는 "품목 1개분 데이터"만 돌려주고, 실제 엑셀/과업지시서 조립은
+// buildCombinedExcel/buildCombinedDirective 하나가 전담한다 — 품목마다 환산계수 공식은
+// 다 다르지만(환경은 가/나/다/라 보정, 교통은 공통 α×β, 도로·사후환경·DFS·상수도는 calc.js가
+// 이미 적용배율·비고까지 계산해서 criteriaResult에 들고 있음), 결과로 나오는 rows 모양은
+// 항상 같다(업무구분/단위/기간/기준grades/grades/적용배율/비고) — 그래서 조립 코드는 가족별로
+// 안 갈라도 된다.
+const MAX_COMBINED_ITEMS = 3;
+
+async function prepareEnvironmentItem(rawInput) {
+  const input = assertEnvInput(rawInput);
+  const { criteriaRows, wageByGrade, criteriaResult, labor } = await runEnvironmentCalculation(input);
+  const factor가 = input.corrections.가 === "1등급권역및별도관리지역" ? 1.2 : 1.0;
+  const factor나 = input.corrections.나 ? 2.0 : 1.0;
+  const factor다 = input.corrections.다 ? 1.15 : 1.0;
+  const factor라 = input.corrections.라 ? 1.4 : 1.0;
+  const rows = criteriaRows.map((row, i) => {
+    let multiplier = criteriaResult[i].α1;
+    const notes = [];
+    if (row.보정가) { multiplier *= factor가; notes.push(`가×${factor가}`); }
+    if (row.보정나) { multiplier *= factor나; notes.push(`나×${factor나}`); }
+    if (row.보정다) { multiplier *= factor다; notes.push(`다×${factor다}`); }
+    if (row.보정라) { multiplier *= factor라; notes.push(`라×${factor라}`); }
+    return {
+      업무구분: row.업무구분,
+      단위: row.단위 || "",
+      기간: labor.rows[i].기간 || 1,
+      기준grades: row.grades,
+      grades: criteriaResult[i].grades,
+      적용배율: Math.round(multiplier * 1e6) / 1e6,
+      비고: notes.join(" + ") || "보정 없음",
+    };
+  });
+  const unitPriceItemDefs = criteriaResult.map((row, i) => ({
+    품목명: row.업무구분,
+    기간: labor.rows[i].기간 || 1,
+    등급별: environmentCalc.GRADES.filter((g) => row.grades[g] > 0).map((g) => ({ 등급: g, 인원: row.grades[g] })),
+  }));
+  return {
+    key: "environment", label: "소규모 환경영향평가",
+    GRADES: environmentCalc.GRADES, SECTOR_COL: 6, wageKeyByGrade: {}, wageByGrade,
+    rows,
+    사업조건: [
+      { 항목: "사업면적", 값: environmentCalc.formatArea(input.area) },
+      { 항목: "등급권역(가)", 값: input.corrections.가 },
+      { 항목: "나 대상여부", 값: input.corrections.나 ? "대상" : "미대상" },
+      { 항목: "다 대상여부", 값: input.corrections.다 ? "대상" : "미대상" },
+      { 항목: "라 대상여부", 값: input.corrections.라 ? "대상" : "미대상" },
+    ],
+    적용계수: [
+      { 항목: "보정가 배율", 값: factor가, 설명: `등급권역: ${input.corrections.가}` },
+      { 항목: "보정나 배율", 값: factor나 },
+      { 항목: "보정다 배율", 값: factor다 },
+      { 항목: "보정라 배율", 값: factor라 },
+    ],
+    unitPriceItemDefs,
+    직접인건비: labor.직접인건비,
+    직접경비: (input.rates && input.rates.직접경비) ?? 5000000,
+    설명: "일정 규모 이상의 개발사업이 주변 환경에 미치는 영향을 평가하는 용역",
+    referenceImages: { basketFolder: "environment", variant: null },
+  };
+}
+
+async function prepareTrafficItem(rawInput) {
+  const input = assertTrafficInput(rawInput);
+  const { criteriaRows, wageByGrade, criteriaResult, labor, alphaBeta } = await runTrafficCalculation(input);
+  const rows = criteriaRows.map((row, i) => {
+    const included = criteriaResult[i].포함;
+    const multiplier = included ? alphaBeta : 0;
+    return {
+      업무구분: `${row.업무구분} - ${row.세부항목}`,
+      단위: "",
+      기간: labor.rows[i].기간 || 1,
+      기준grades: row.grades,
+      grades: criteriaResult[i].grades,
+      적용배율: Math.round(multiplier * 1e6) / 1e6,
+      비고: included ? `공통배율 α×β=${alphaBeta}` : "선택 항목 — 미포함",
+    };
+  });
+  const unitPriceItemDefs = criteriaResult.map((row, i) => ({
+    품목명: `${row.업무구분} - ${row.세부항목}`,
+    기간: labor.rows[i].기간 || 1,
+    등급별: trafficCalc.GRADES.filter((g) => row.grades[g] > 0).map((g) => ({ 등급: g, 인원: row.grades[g] })),
+  }));
+  return {
+    key: "traffic", label: "교통영향평가",
+    GRADES: trafficCalc.GRADES, SECTOR_COL: 5,
+    wageKeyByGrade: { 보조: trafficCalc.BOJO_WAGE_PROXY_GRADE }, wageByGrade,
+    rows,
+    사업조건: [
+      { 항목: "용도", 값: input.건축물용도 },
+      { 항목: "사업규모(연면적)", 값: environmentCalc.formatArea(input.사업면적) },
+      { 항목: "지역구분", 값: input.region },
+      { 항목: "약식 교통영향평가 여부", 값: input.약식 ? "약식" : "정식" },
+    ],
+    적용계수: [{ 항목: "공통배율 α×β", 값: alphaBeta, 설명: "모든 과업에 동일 적용" }],
+    unitPriceItemDefs,
+    직접인건비: labor.직접인건비,
+    직접경비: (input.rates && input.rates.직접경비) ?? 5000000,
+    설명: "개발사업·건축물이 주변 교통에 미치는 영향을 분석하는 용역",
+    referenceImages: null, // 교통은 원래 바구니에도 품셈 근거 이미지가 없음
+  };
+}
+
+async function preparePipeCleaningItem(rawInput) {
+  const input = assertPipeCleaningInput(rawInput);
+  const { criteriaRows, wageByGrade, criteriaResult, labor } = await runPipeCleaningCalculation(input);
+  const RULE_LABEL = { 1: "규칙1(L/300)", 2: "규칙2((L/300)^0.7)" };
+  const D = pipeCleaningCalc.diameterFactor(input.관경);
+  const methodFactor = pipeCleaningCalc.METHOD_FACTOR[input.적용공법];
+  const rows = criteriaRows.map((row, i) => {
+    const notes = [`환산계수 ${RULE_LABEL[row.환산계수] || row.환산계수}`];
+    let multiplier = criteriaResult[i].α;
+    if (row.보정관경) { multiplier *= D; notes.push(`관경보정×${D}`); }
+    const methodApplies =
+      (input.적용공법 === "플러싱" && row.보정플러싱) ||
+      (input.적용공법 === "피그및맥동류세척" && row.보정피그맥동류) ||
+      (input.적용공법 === "기타공법" && row.보정기타공법);
+    if (methodApplies) { multiplier *= methodFactor; notes.push(`공법보정×${methodFactor}`); }
+    return {
+      업무구분: `${row.업무구분} - ${row.세부항목}`,
+      단위: row.단위,
+      기간: labor.rows[i].기간 || 1,
+      기준grades: row.grades,
+      grades: criteriaResult[i].grades,
+      적용배율: Math.round(multiplier * 1e6) / 1e6,
+      비고: notes.join(" + "),
+    };
+  });
+  const unitPriceItemDefs = criteriaResult.map((row, i) => ({
+    품목명: `${row.업무구분} ${row.세부항목}`,
+    기간: labor.rows[i].기간 || 1,
+    등급별: pipeCleaningCalc.GRADES.filter((g) => row.grades[g] > 0).map((g) => ({ 등급: g, 인원: row.grades[g] })),
+  }));
+  return {
+    key: "pipecleaning", label: "상수도관망 세척",
+    GRADES: pipeCleaningCalc.GRADES, SECTOR_COL: 5, wageKeyByGrade: {}, wageByGrade,
+    rows,
+    사업조건: [
+      { 항목: "세척연장", 값: pipeCleaningCalc.formatLength(input.세척연장) },
+      { 항목: "관경", 값: `${input.관경}mm` },
+      { 항목: "적용공법", 값: input.적용공법 },
+    ],
+    적용계수: [
+      { 항목: "관경보정계수 D", 값: D },
+      { 항목: `공법보정계수(${input.적용공법})`, 값: methodFactor },
+    ],
+    unitPriceItemDefs,
+    직접인건비: labor.직접인건비,
+    직접경비: (input.rates && input.rates.직접경비) ?? 5000000,
+    설명: "노후 상수도관 내부를 세척해 수질을 개선하는 용역",
+    referenceImages: null, // 관망세척은 원래 바구니에도 품셈 근거 이미지가 없음
+  };
+}
+
+async function prepareRoadDetailItem(rawInput) {
+  const input = assertRoadDetailInput(rawInput);
+  const { criteriaRows, wageByGrade, criteriaResult, labor } = await runRoadDetailCalculation(input);
+  const rows = criteriaRows.map((row, i) => ({
+    업무구분: criteriaResult[i].세부항목 ? `${criteriaResult[i].업무구분} - ${criteriaResult[i].세부항목}` : criteriaResult[i].업무구분,
+    단위: row.단위,
+    기간: labor.rows[i].기간 || 1,
+    기준grades: row.grades,
+    grades: criteriaResult[i].grades,
+    적용배율: criteriaResult[i].적용배율,
+    비고: criteriaResult[i].비고 || `환산계수 ${row.환산계수 || "없음"}`,
+  }));
+  const corr = roadDetailCalc.computeCorrectionFactors(input);
+  const unitPriceItemDefs = criteriaResult.map((row, i) => ({
+    품목명: row.세부항목 ? `${row.업무구분} ${row.세부항목}` : row.업무구분,
+    기간: labor.rows[i].기간 || 1,
+    등급별: roadDetailCalc.GRADES.filter((g) => row.grades[g] > 0).map((g) => ({ 등급: g, 인원: row.grades[g] })),
+  }));
+  return {
+    key: "road_detail", label: "도로 실시설계",
+    GRADES: roadDetailCalc.GRADES, SECTOR_COL: 5, wageKeyByGrade: {}, wageByGrade,
+    rows,
+    사업조건: [
+      { 항목: "노선연장", 값: roadDetailCalc.formatLength(input.노선연장) },
+      { 항목: "도로등급", 값: input.도로등급 },
+      { 항목: "공사성격", 값: input.공사성격 },
+      { 항목: "지역특성", 값: input.지역특성 },
+      { 항목: "차로수", 값: input.차로수 },
+    ],
+    적용계수: [
+      { 항목: "보정계수(도로등급)", 값: corr.도로등급 },
+      { 항목: "보정계수(공사성격)", 값: corr.공사성격 },
+      { 항목: "보정계수(지역특성)", 값: corr.지역특성 },
+      { 항목: "보정계수(차로수)", 값: corr.차로수 },
+    ],
+    unitPriceItemDefs,
+    직접인건비: labor.직접인건비,
+    직접경비: (input.rates && input.rates.직접경비) ?? 5000000,
+    설명: "도로를 새로 내거나 확장하는 공사의 실시설계 용역",
+    referenceImages: { basketFolder: "road_detail", variant: null },
+  };
+}
+
+async function preparePostEiaItem(rawInput) {
+  const input = assertPostEiaInput(rawInput);
+  const { criteriaRows, wageByGrade, criteriaResult, labor, threshold } = await runPostEiaCalculation(input);
+  const rows = criteriaRows.map((row, i) => ({
+    업무구분: criteriaResult[i].업무구분,
+    단위: row.단위,
+    기간: labor.rows[i].기간 || 1,
+    기준grades: row.grades,
+    grades: criteriaResult[i].grades,
+    적용배율: criteriaResult[i].적용배율,
+    비고: criteriaResult[i].비고,
+  }));
+  const 규모표시 = postEiaCalc.formatScale(input.variant, input.scale);
+  const unitPriceItemDefs = criteriaResult.map((row, i) => ({
+    품목명: row.업무구분,
+    기간: labor.rows[i].기간 || 1,
+    등급별: postEiaCalc.GRADES.filter((g) => row.grades[g] > 0).map((g) => ({ 등급: g, 인원: row.grades[g] })),
+  }));
+  return {
+    key: "post_eia", label: "사후환경영향조사",
+    GRADES: postEiaCalc.GRADES, SECTOR_COL: 5, wageKeyByGrade: {}, wageByGrade,
+    rows,
+    사업조건: [
+      { 항목: "사업유형", 값: input.사업유형 },
+      { 항목: "진행단계", 값: input.진행단계 },
+      { 항목: "업종코드(부록Ⅱ)", 값: `${input.업종코드} (${threshold.example})` },
+      { 항목: input.사업유형 === "면사업" ? "대상면적" : "노선연장(신설+0.4×확장)", 값: 규모표시 },
+    ],
+    적용계수: [
+      { 항목: "조사기간(Dy, 년)", 값: input.조사기간 },
+      { 항목: "조사횟수(Nap, 회/년)", 값: input.조사횟수 },
+      { 항목: "생태ㆍ자연도 등급 배수", 값: input.등급 === "1등급" ? 1.2 : 1.0, 설명: input.등급 },
+    ],
+    unitPriceItemDefs,
+    직접인건비: labor.직접인건비,
+    직접경비: (input.rates && input.rates.직접경비) ?? 5000000,
+    설명: "환경영향평가를 받은 사업을 착공·준공 이후 추적 조사하는 용역",
+    referenceImages: { basketFolder: "postEnvironmentalMonitoring", variant: input.variant },
+  };
+}
+
+async function prepareDfsItem(rawInput) {
+  const input = assertDfsInput(rawInput);
+  const { criteriaRows, wageByGrade, criteriaResult, labor, facilityType } = await runDfsCalculation(input);
+  const rows = criteriaRows.map((row, i) => ({
+    업무구분: criteriaResult[i].업무구분,
+    단위: row.단위,
+    기간: labor.rows[i].기간 || 1,
+    기준grades: row.grades,
+    grades: criteriaResult[i].grades,
+    적용배율: criteriaResult[i].적용배율,
+    비고: criteriaResult[i].비고,
+  }));
+  const unitPriceItemDefs = criteriaResult.map((row, i) => ({
+    품목명: row.업무구분,
+    기간: labor.rows[i].기간 || 1,
+    등급별: dfsCalc.GRADES.filter((g) => row.grades[g] > 0).map((g) => ({ 등급: g, 인원: row.grades[g] })),
+  }));
+  return {
+    key: "design_safety_review", label: "설계의 안전성 검토",
+    GRADES: dfsCalc.GRADES, SECTOR_COL: 5, wageKeyByGrade: {}, wageByGrade,
+    rows,
+    사업조건: [
+      { 항목: "분야", 값: input.분야 },
+      { 항목: "공사비", 값: dfsCalc.formatConstructionCost(input.공사비) },
+      { 항목: "시설물의 종류", 값: `${facilityType.label} (${facilityType.난이도})` },
+      { 항목: "교육 및 협의 횟수", 값: `${input.교육협의횟수}회` },
+    ],
+    적용계수: [{ 항목: "시설물유형 배수(㉮)", 값: facilityType.배수, 설명: facilityType.난이도 }],
+    unitPriceItemDefs,
+    직접인건비: labor.직접인건비,
+    직접경비: (input.rates && input.rates.직접경비) ?? 5000000,
+    설명: "건설공사 설계 단계에서 안전성(DFS)을 검토하는 용역",
+    referenceImages: { basketFolder: "designSafetyReview", variant: input.variant },
+  };
+}
+
+async function prepareWaterworksItem(rawInput) {
+  const input = assertWaterworksInput(rawInput);
+  const { criteriaRows, wageByGrade, criteriaResult, labor } = await runWaterworksCalculation(input);
+  const rows = criteriaRows.map((row, i) => ({
+    업무구분: `[${criteriaResult[i].phase}] ${criteriaResult[i].업무구분}`,
+    단위: row.단위,
+    기간: labor.rows[i].기간 || 1,
+    기준grades: row.grades,
+    grades: criteriaResult[i].grades,
+    적용배율: criteriaResult[i].적용배율,
+    비고: `환산계수${row.환산계수 || "없음"}`,
+  }));
+  const corr = waterworksCalc.computeCorrectionFactors(input);
+  const unitPriceItemDefs = criteriaResult.map((row, i) => ({
+    품목명: `[${row.phase}] ${row.업무구분}`,
+    기간: labor.rows[i].기간 || 1,
+    등급별: waterworksCalc.GRADES.filter((g) => row.grades[g] > 0).map((g) => ({ 등급: g, 인원: row.grades[g] })),
+  }));
+  return {
+    key: "waterworks", label: "상수도",
+    GRADES: waterworksCalc.GRADES, SECTOR_COL: 5, wageKeyByGrade: {}, wageByGrade,
+    rows,
+    사업조건: [
+      { 항목: "단계", 값: WATERWORKS_STAGE_LABELS[input.variant] },
+      { 항목: "시설용량", 값: waterworksCalc.formatCapacity(waterworksCalc.deriveCapacity(input)) },
+      { 항목: "관로연장", 값: waterworksCalc.formatLength(input.관로연장) },
+      { 항목: "공사종류", 값: input.공사종류 },
+    ],
+    적용계수: [
+      { 항목: "보정계수(공사성격)", 값: corr.공사성격 },
+      { 항목: "보정계수(지역특성)", 값: corr.지역특성 },
+      { 항목: "보정계수(관경)", 값: corr.관경 },
+      { 항목: "보정계수(수종)", 값: corr.수종 },
+      { 항목: "보정계수(공사종류)", 값: corr.공사종류 },
+    ],
+    unitPriceItemDefs,
+    직접인건비: labor.직접인건비,
+    직접경비: (input.rates && input.rates.직접경비) ?? 5000000,
+    설명: "정수장·배수지·가압장·관로 등 상수도 시설을 설계하는 용역",
+    referenceImages: { basketFolder: "waterworks", variant: input.variant },
+  };
+}
+
+const COMBINED_ADAPTERS = {
+  environment: prepareEnvironmentItem,
+  traffic: prepareTrafficItem,
+  pipecleaning: preparePipeCleaningItem,
+  road_detail: prepareRoadDetailItem,
+  post_eia: preparePostEiaItem,
+  design_safety_review: prepareDfsItem,
+  waterworks: prepareWaterworksItem,
+};
+
+async function runCombinedCalculation(selections) {
+  if (!Array.isArray(selections) || !selections.length) {
+    throw new HttpsError("invalid-argument", "선택된 품목이 없어요.");
+  }
+  if (selections.length > MAX_COMBINED_ITEMS) {
+    throw new HttpsError("invalid-argument", `한 번에 최대 ${MAX_COMBINED_ITEMS}개까지만 묶을 수 있어요.`);
+  }
+  // 품목마다 독립적으로 Firestore를 읽고 계산하므로(서로 참조하지 않음), 순서대로 기다릴
+  // 이유가 없다 — 병렬로 돌려서 3개를 묶어도 가장 느린 품목 하나만큼만 기다리면 된다
+  // (2026-12-11, 코드 리뷰에서 순차 실행 비효율 지적받아 수정).
+  const items = await Promise.all(
+    selections.map((sel) => {
+      const adapter = COMBINED_ADAPTERS[sel && sel.serviceKey];
+      if (!adapter) throw new HttpsError("invalid-argument", `지원하지 않는 품목입니다: ${sel && sel.serviceKey}`);
+      return adapter((sel && sel.input) || {});
+    })
+  );
+  const 직접인건비 = items.reduce((s, it) => s + it.직접인건비, 0);
+  const 직접경비 = items.reduce((s, it) => s + it.직접경비, 0);
+  // 제경비율·기술료율·공제율·부가세율은 전 품목이 공통으로 쓰는 기본값을 그대로 적용한다
+  // (computeStatement의 기본값 110/20/0.432/10 — 7개 바구니 전부 동일하게 호출하고 있음을
+  // 확인함, 2026-12-10).
+  const statement = environmentCalc.computeStatement(직접인건비, { 직접경비 });
+  return { items, 직접인건비, 직접경비, statement };
+}
+
+async function buildCombinedExcel({ 용역명, 발주기관명, 과업대상지, 과업기간표시, items, statement }) {
+  const ExcelJS = require("exceljs");
+  const INSURANCE_SHEET = "9.엔지니어링공제비";
+
+  const prepared = items.map((item, idx) => {
+    const n = idx + 1;
+    const FACTOR_SHEET = `6-${n}.환산계수(${item.label})`;
+    const LABOR_SHEET = `5-${n}.투입인원수(${item.label})`;
+    const 과업별시작행 = excelLib.factorSheetTaskStartRow(item.사업조건.length, item.적용계수.length);
+
+    const factorRows = item.rows.map((r) => {
+      const entry = { 업무구분: r.업무구분, 적용배율: r.적용배율, 비고: r.비고 };
+      item.GRADES.forEach((g) => {
+        entry[`기준_${g}`] = r.기준grades[g] || "";
+        entry[`최종_${g}`] = r.grades[g] || "";
+      });
+      return entry;
+    });
+
+    const laborItems = item.rows.map((r) => ({
+      업무구분: r.업무구분,
+      단위: r.단위,
+      기간: r.기간,
+      counts: r.grades,
+    }));
+    laborItems.forEach((li, i) => {
+      li.적용배율 = excelLib.formulaCell(`'${FACTOR_SHEET}'!B${과업별시작행 + i}`, item.rows[i].적용배율);
+    });
+    const { rows: laborRows } = excelLib.buildLaborRows(
+      laborItems, item.GRADES, item.wageByGrade, item.SECTOR_COL, 3, item.wageKeyByGrade || {}
+    );
+    const moneyCol = excelLib.gradeColLetter(item.GRADES.length + 3);
+    const laborRange = `${moneyCol}3:${moneyCol}${2 + laborItems.length}`;
+
+    const unitPriceItems = excelLib.buildUnitPriceItems(item.unitPriceItemDefs, item.wageByGrade, item.SECTOR_COL, 3, item.wageKeyByGrade || {});
+    const directExpenseRows = buildDirectExpenseRows(item.직접경비, [
+      `${item.label} 제출도서 인쇄비`, `${item.label} 홍보비`, `${item.label} 현장조사 경비`,
+    ]);
+
+    return { ...item, FACTOR_SHEET, LABOR_SHEET, factorRows, laborRows, laborRange, unitPriceItems, directExpenseRows, 과업별시작행 };
+  });
+
+  const { rates } = statement;
+  const byType = Object.fromEntries(statement.rows.map((r) => [r.공종, r.금액]));
+  const 직접인건비 = byType["직접인건비"];
+  const 직접경비 = byType["직접경비"];
+  const 제경비 = byType["제경비"];
+  const 기술료 = byType["기술료"];
+  const 소계 = 직접인건비 + 직접경비 + 제경비 + 기술료;
+  const 손해공제비기본값 = byType["손해공제비"];
+  const 합계 = 소계 + 손해공제비기본값;
+  const 부가세 = byType["부가가치세"];
+  const 총용역비 = statement.도급예정액;
+
+  // "7.경비"는 품목별 3행씩 이어붙이므로, 합계행이 정확히 어느 행에 놓일지 미리 계산해둔다
+  // (buildListSheet의 startRow=1 레이아웃: titleRow=1, headerRow=2, firstDataRow=3) —
+  // "3.총괄"이 참조할 셀 주소를 먼저 확정해야 해서다. 실제로 시트를 만든 뒤 반환값과
+  // 대조해서 어긋나면 바로 에러를 내게 해둔다(아래).
+  const expenseRowsAll = prepared.flatMap((p) => p.directExpenseRows);
+  const expenseLastRow = 3 + expenseRowsAll.length;
+
+  const today = new Date();
+  const 연도 = `${today.getFullYear()}년`;
+  const 작성연월 = `${today.getFullYear()}년 ${today.getMonth() + 1}월`;
+
+  const wb = new ExcelJS.Workbook();
+
+  excelLib.buildCoverPageSheet(wb.addWorksheet("1.설계표지"), { 연도, 용역명, 발주기관명 });
+
+  excelLib.buildSummarySheet(wb.addWorksheet("2.갑지"), {
+    용역명,
+    작성연월,
+    사업위치: 과업대상지,
+    사업개요: prepared.map((p) => `[${p.label}] ` + p.사업조건.map((c) => `${c.항목}: ${c.값}`).join(", ")),
+    사업기간: 과업기간표시,
+    총용역비: excelLib.formulaCell("'3.총괄'!I12", 총용역비),
+    순용역비: excelLib.formulaCell("'3.총괄'!I10", 합계),
+    부가가치세: excelLib.formulaCell("'3.총괄'!I11", 부가세),
+    발주기관명,
+  });
+
+  const laborSumFormula = prepared.map((p) => `SUM('${p.LABOR_SHEET}'!${p.laborRange})`).join("+");
+
+  excelLib.buildOverallSheet(wb.addWorksheet("3.총괄"), {
+    rows: [
+      { label: "1. 직접인건비", 노무비: excelLib.formulaCell(laborSumFormula, 직접인건비), 합계금액: excelLib.formulaCell("E3", 직접인건비) },
+      { label: "2. 직접경비", 경비금액: excelLib.formulaCell(`'7.경비'!F${expenseLastRow}`, 직접경비), 합계금액: excelLib.formulaCell("G4", 직접경비) },
+      { label: "3. 제경비", 합계금액: excelLib.formulaCell("I3*110/100", 제경비), 비고: `직접인건비×${rates.제경비율}%` },
+      { label: "4. 기술료", 합계금액: excelLib.formulaCell("(I3+I5)*20/100", 기술료), 비고: `(직접인건비+제경비)×${rates.기술료율}%` },
+      { label: "소   계", 합계금액: excelLib.formulaCell("SUM(I3:I6)", 소계), bold: true },
+      { label: "5. 손해배상공제료", 합계금액: excelLib.formulaCell(`'${INSURANCE_SHEET}'!B5`, 손해공제비기본값), 비고: "엔지니어링공제조합 견적 반영(기본값: 소계×0.432%)" },
+      { label: "6. 절   사", 합계금액: 0, 비고: "미적용(정책 미정)" },
+      { label: "합   계", 합계금액: excelLib.formulaCell("SUM(I7:I9)", 합계), bold: true },
+      { label: "7. 부가가치세", 합계금액: excelLib.formulaCell("I10*10/100", 부가세), 비고: `합계×${rates.부가세율}%` },
+      { label: "총 용 역 비", 합계금액: excelLib.formulaCell("I10+I11", 총용역비), bold: true },
+    ],
+  });
+
+  const unitPriceItemsAll = prepared.flatMap((p) => p.unitPriceItems);
+  excelLib.buildUnitPriceListSheet(wb.addWorksheet("4.일위대가"), { items: unitPriceItemsAll });
+
+  prepared.forEach((p) => {
+    const laborSheet = wb.addWorksheet(p.LABOR_SHEET);
+    excelLib.buildLaborEstimateSheet(laborSheet, { GRADES: p.GRADES, rows: p.laborRows });
+    if (p.referenceImages) {
+      excelLib.embedReferenceImages(wb, laborSheet, {
+        buffers: readCriteriaImages(p.referenceImages.basketFolder, "투입인원수_산정기준", p.referenceImages.variant),
+        startCol: nextFreeCol(laborSheet), row: 0, width: 420, height: 594,
+      });
+    }
+
+    const factorSheet = wb.addWorksheet(p.FACTOR_SHEET);
+    const factorSheetResult = excelLib.buildFactorSheet(factorSheet, {
+      사업조건: p.사업조건,
+      적용계수: p.적용계수,
+      과업별적용: {
+        columns: [
+          { key: "업무구분", type: "name", header: "업 무 구 분" },
+          { key: "적용배율", type: "qty", header: "적용배율" },
+          { key: "비고", type: "note", header: "비 고", width: 28 },
+          ...p.GRADES.map((g) => ({ key: `기준_${g}`, type: "qty", header: `${g}\n(기준)` })),
+          ...p.GRADES.map((g) => ({ key: `최종_${g}`, type: "qty", header: `${g}\n(최종)` })),
+        ],
+        rows: p.factorRows,
+      },
+    });
+    if (factorSheetResult.과업별시작행 !== p.과업별시작행) {
+      throw new Error(`"${p.LABOR_SHEET}"이 참조한 행(${p.과업별시작행})과 실제 "${p.FACTOR_SHEET}" 레이아웃이 어긋났다.`);
+    }
+    if (p.referenceImages) {
+      excelLib.embedReferenceImages(wb, factorSheet, {
+        buffers: readCriteriaImages(p.referenceImages.basketFolder, "환산계수_보정계수", p.referenceImages.variant),
+        startCol: nextFreeCol(factorSheet), row: 0, width: 420, height: 594,
+      });
+    }
+  });
+
+  const expenseLastRowActual = excelLib.buildListSheet(wb.addWorksheet("7.경비"), {
+    title: "단   가   산   출   서",
+    columns: [
+      { key: "항목", type: "name", header: "항 목" },
+      { key: "산출내역", type: "spec", header: "산 출 내 역", width: 32 },
+      { key: "수량", type: "qty", header: "수 량" },
+      { key: "단위", type: "unit", header: "단 위" },
+      { key: "단가", type: "amount", header: "단 가" },
+      { key: "금액", type: "amount", header: "금 액" },
+    ],
+    rows: expenseRowsAll,
+    totalColumns: ["금액"],
+  });
+  if (expenseLastRowActual !== expenseLastRow) {
+    throw new Error(`"7.경비" 합계행 추정(${expenseLastRow})과 실제(${expenseLastRowActual})가 어긋났다.`);
+  }
+
+  const wageTable = await environmentCalc.fetchWageTableRows(admin.firestore());
+  const wageSheet = wb.addWorksheet("8.노임단가");
+  excelLib.buildListSheet(wageSheet, {
+    title: "노   임   단   가",
+    columns: [
+      { key: "직종명", type: "name", header: "직 종 명", width: 14 },
+      ...["기계설비", "전기", "정보통신", "건설", "환경", "원자력", "기타"].map((f) => ({ key: f, type: "amount", header: f, width: 12 })),
+    ],
+    rows: wageTable,
+    totalColumns: [],
+  });
+  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 10, row: 0, width: 480, height: 679 });
+
+  excelLib.buildEngineeringInsuranceSheet(wb.addWorksheet(INSURANCE_SHEET), { 견적액: 손해공제비기본값 });
+
+  wb.eachSheet((ws) => excelLib.applyCleanPrintFrame(ws));
+
+  return Buffer.from(await wb.xlsx.writeBuffer());
+}
+
+// 과업지시서는 품목별 템플릿을 억지로 합치지 않는다(문단서식 id가 템플릿마다 달라 XML
+// 수준에서 섞으면 쉽게 깨진다) — 대신 환경영향평가 템플릿을 공통 틀로 재사용하고,
+// "4-1. 결합 용역 구성"에 선택된 품목을 가나다순으로 나열해 설명만 붙인다(사용자 확정,
+// 2026-12-10). 세부 과업범위는 엑셀(산출내역서) 쪽 5-N/6-N 탭에서 이미 확인 가능하다.
+async function buildCombinedDirective({ 용역명, 발주기관명, 과업대상지, 과업기간표시, items }) {
+  const templatePath = path.join(__dirname, "serviceBlueprint", "environment", "templates", "directive.hwpx");
+  const zip = await JSZip.loadAsync(fs.readFileSync(templatePath));
+  const sectionNames = Object.keys(zip.files).filter((n) => /^Contents\/section\d+\.xml$/i.test(n));
+
+  const today = new Date().toISOString().slice(0, 10);
+  const valueByToken = {
+    "용역명": 용역명,
+    "날짜": today,
+    "발주기관명": 발주기관명,
+    "과업대상지": 과업대상지,
+    "면적": "붙임 산출내역서 참조(복합 용역)",
+    "과업기간": 과업기간표시,
+  };
+
+  const sortedItems = [...items].sort((a, b) => a.label.localeCompare(b.label, "ko"));
+  const heading = hwpxBodyParagraph({ paraPrIDRef: "9", styleIDRef: "8", charPrIDRef: "34", text: "4-1. 결합 용역 구성(세부 과업추진내용)" });
+  const body = sortedItems
+    .map((it) => hwpxBodyParagraph({ paraPrIDRef: "9", styleIDRef: "8", charPrIDRef: "35", text: `   - ${it.label}: ${it.설명}` }))
+    .join("");
+  const itemListXml = heading + body;
+
+  for (const name of sectionNames) {
+    let xml = await zip.file(name).async("string");
+    xml = insertClausesAfterAnchor(xml, ENV_ANCHOR, itemListXml);
+    xml = xml.replace(/\{\{([^}]+)\}\}/g, (m, token) => {
+      const value = valueByToken[token.trim()];
+      return value != null ? escapeXml(value) : m;
+    });
+    zip.file(name, xml);
+  }
+
+  return zip.generateAsync({ type: "nodebuffer" });
+}
+
+exports.calculateCombinedFee = onCall({ memory: "256MiB", timeoutSeconds: 30 }, async (request) => {
+  const uid = request.auth && request.auth.uid;
+  if (!uid) throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
+
+  const selections = Array.isArray(request.data && request.data.selections) ? request.data.selections : [];
+  const { items, 직접인건비, statement } = await runCombinedCalculation(selections);
+
+  return {
+    items: items.map((it) => ({ key: it.key, label: it.label, 직접인건비: it.직접인건비 })),
+    직접인건비,
+    statement,
+  };
+});
+
+exports.generateCombinedDocuments = onCall({ memory: "512MiB", timeoutSeconds: 60 }, async (request) => {
+  const uid = request.auth && request.auth.uid;
+  if (!uid) throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
+
+  const data = request.data || {};
+  const 용역명 = String(data.용역명 || "").trim();
+  const 발주기관명 = String(data.발주기관명 || "").trim();
+  const 과업대상지 = String(data.과업대상지 || "").trim();
+  const 과업기간일수 = Number(data.과업기간일수);
+  if (!용역명 || !발주기관명 || !과업대상지) {
+    throw new HttpsError("invalid-argument", "용역명·발주기관명·과업대상지를 모두 입력해주세요.");
+  }
+  if (!Number.isFinite(과업기간일수) || 과업기간일수 <= 0) {
+    throw new HttpsError("invalid-argument", "과업기간(일수)을 올바르게 입력해주세요.");
+  }
+
+  const selections = Array.isArray(data.selections) ? data.selections : [];
+  const { items, statement } = await runCombinedCalculation(selections);
+  await consumeGeneration(uid);
+  const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
+
+  const [xlsxBuf, hwpxBuf] = await Promise.all([
+    buildCombinedExcel({ 용역명, 발주기관명, 과업대상지, 과업기간표시, items, statement }),
+    buildCombinedDirective({ 용역명, 발주기관명, 과업대상지, 과업기간표시, items }),
   ]);
 
   return {

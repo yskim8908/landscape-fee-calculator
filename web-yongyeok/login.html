@@ -66,6 +66,18 @@
         </div>
     </div>
 
+    <!-- 🎁 추천 확인 -->
+    <div id="referralConfirmModal" class="modal-overlay" style="display:none;">
+        <div class="modal-card">
+            <h3>🎁 추천으로 가입하셨네요!</h3>
+            <p>추천 링크로 가입하신 것 같아요. 확인해주시면 추천해주신 분에게 이용권 3회가 적립돼요.</p>
+            <div class="modal-actions">
+                <button type="button" class="btn btn-primary" id="btnConfirmReferral">확인할게요</button>
+                <button type="button" class="btn btn-secondary" id="btnDeclineReferral">아니에요</button>
+            </div>
+        </div>
+    </div>
+
     <!-- ✉️ 이메일 인증 대기 -->
     <div id="verifyPage" class="auth-page" style="display:none;">
         <div class="auth-card card">
@@ -114,6 +126,20 @@
 
     <script type="module">
         import { loginUser, registerUser, checkAuthState, logoutUser, resendVerificationEmail, sendResetPasswordEmail, auth } from './js/auth.js';
+        import { getFunctions, httpsCallable } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-functions.js";
+
+        const functions = getFunctions(auth.app, "asia-northeast3");
+        const ensureUserProfile = httpsCallable(functions, "ensureUserProfile");
+        const confirmReferral = httpsCallable(functions, "confirmReferral");
+        const declineReferral = httpsCallable(functions, "declineReferral");
+
+        // 추천 링크(?ref=코드)로 들어온 경우, 가입이 끝날 때까지 이 탭이 안 끊긴다는 보장이
+        // 없다(이메일 인증 링크는 보통 새 탭에서 열리고, 그 사이에 원래 탭을 닫는 사람도 많다)
+        // — 그래서 URL에서 읽자마자 localStorage에 저장해두고, 나중에 다른 탭/다른 시점에
+        // 로그인하더라도 거기서 다시 찾아 쓴다.
+        const REF_STORAGE_KEY = 'wb_pending_ref_code';
+        const refCodeFromUrl = new URLSearchParams(location.search).get('ref');
+        if (refCodeFromUrl) localStorage.setItem(REF_STORAGE_KEY, refCodeFromUrl);
 
         const emailInput = document.getElementById('emailInput');
         const passwordInput = document.getElementById('passwordInput');
@@ -184,14 +210,34 @@
             }
         });
 
+        // onAuthStateChanged(=checkAuthState)는 "로그인/로그아웃"이 일어날 때만 다시 불린다 —
+        // user.reload()로 emailVerified만 바뀐 경우(= "인증 완료했어요" 버튼)에는 재발화되지
+        // 않는다. 그래서 "메인 화면을 보여주는 두 곳(자동 로그인 + 인증완료 버튼)" 모두에서 이
+        // 함수를 직접 불러야 한다 — 안 그러면 버튼으로 들어온 사람은 Firestore 프로필이 아예
+        // 안 만들어진 채로 메인 화면에 들어가게 된다(2026-12-10, 실사용 테스트 중 발견).
+        async function enterMainPage(user) {
+            showMainPage();
+            document.getElementById('sidebarUser').innerText = user.email;
+            try {
+                const storedRefCode = localStorage.getItem(REF_STORAGE_KEY);
+                const { data } = await ensureUserProfile({ refCode: refCodeFromUrl || storedRefCode });
+                localStorage.removeItem(REF_STORAGE_KEY); // 최초 1회만 쓰이면 되므로 바로 비움
+                const profile = data.profile;
+                if (profile && profile.pendingReferralCode && !profile.referralConfirmedAt && !profile.referralDeclined) {
+                    document.getElementById('referralConfirmModal').style.display = 'flex';
+                }
+            } catch (err) {
+                console.error('계정 정보 확인 실패:', err);
+            }
+        }
+
         checkAuthState((user) => {
             if (user) {
                 if (!user.emailVerified) {
                     showVerifyPage(user);
                     return;
                 }
-                showMainPage();
-                document.getElementById('sidebarUser').innerText = user.email;
+                enterMainPage(user);
             } else {
                 document.getElementById('verifyPage').style.display = 'none';
                 document.getElementById('loginPage').style.display = 'flex';
@@ -218,8 +264,7 @@
             if (!user) return;
             await user.reload();
             if (user.emailVerified) {
-                showMainPage();
-                document.getElementById('sidebarUser').innerText = user.email;
+                enterMainPage(user);
             } else {
                 alert("아직 인증이 확인되지 않았습니다. 메일함을 다시 확인한 뒤 눌러주세요.");
             }
@@ -242,6 +287,27 @@
 
         document.getElementById('btnLogout').addEventListener('click', async () => {
             await logoutUser();
+        });
+
+        document.getElementById('btnConfirmReferral').addEventListener('click', async () => {
+            const btn = document.getElementById('btnConfirmReferral');
+            btn.disabled = true;
+            try {
+                await confirmReferral();
+                document.getElementById('referralConfirmModal').style.display = 'none';
+            } catch (err) {
+                alert('확인 처리 중 문제가 생겼어요: ' + err.message);
+                btn.disabled = false;
+            }
+        });
+
+        document.getElementById('btnDeclineReferral').addEventListener('click', async () => {
+            document.getElementById('referralConfirmModal').style.display = 'none';
+            try {
+                await declineReferral();
+            } catch (err) {
+                console.error('추천 거절 처리 실패:', err);
+            }
         });
 
         // 사이드바 메뉴 클릭 시 활성 표시 전환

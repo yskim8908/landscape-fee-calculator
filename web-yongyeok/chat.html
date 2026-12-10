@@ -9,6 +9,7 @@
     <link rel="stylesheet" as="style" crossorigin
         href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.css">
     <link rel="stylesheet" href="css/style.css">
+    <script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
 </head>
 
 <body>
@@ -29,6 +30,8 @@
                 <div id="chatMessages" class="chat-messages"></div>
 
                 <div class="chat-composer" id="chatComposer">
+                    <input type="file" id="pdfInput" accept="application/pdf" style="display:none">
+                    <button type="button" class="icon-btn" id="btnAttachPdf" title="지침 문서(PDF) 첨부">📎</button>
                     <input type="text" id="userInput" class="input" placeholder="답변을 입력하세요..." autocomplete="off">
                     <button type="button" class="btn btn-primary" id="btnSend">전송</button>
                 </div>
@@ -68,12 +71,25 @@
         const generateWaterworksDocuments = httpsCallable(functions, "generateWaterworksDocuments");
         const draftAdditionalDirectiveClauses = httpsCallable(functions, "draftAdditionalDirectiveClauses");
         const explainTerm = httpsCallable(functions, "explainTerm");
+        const classifyServiceRequest = httpsCallable(functions, "classifyServiceRequest");
+        const calculateCombinedFee = httpsCallable(functions, "calculateCombinedFee");
+        const generateCombinedDocuments = httpsCallable(functions, "generateCombinedDocuments");
+
+        // pdf.js는 CDN <script>로 전역에 pdfjsLib를 올려준다 — worker 스크립트도 같은 버전으로
+        // 맞춰줘야 한다(버전이 어긋나면 "API version X does not match Worker version Y" 에러).
+        // CDN 로딩이 실패해도(네트워크 문제 등) 채팅 자체는 돌아가야 하므로 방어적으로 감싼다
+        // (2026-12-11 — 존재하지 않는 버전 경로 때문에 전체 스크립트가 멈췄던 사고 재발 방지).
+        if (typeof pdfjsLib !== "undefined") {
+            pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js";
+        }
 
         const $ = (id) => document.getElementById(id);
         const messagesEl = $('chatMessages');
         const inputEl = $('userInput');
         const sendBtn = $('btnSend');
         const composerEl = $('chatComposer');
+        const pdfInput = $('pdfInput');
+        const btnAttachPdf = $('btnAttachPdf');
         const resetBtn = $('btnResetChat');
 
         // ── 질문 대본 — 각 항목이 어떤 의미인지는 환경영향평가법·대가기준(품셈)에 실제로 근거한 설명이다.
@@ -937,6 +953,7 @@
         const SERVICES = {
             environment: {
                 label: "소규모 환경영향평가",
+                설명: "일정 규모 이상의 개발사업(택지개발, 산업단지, 공장 등)이 주변 환경에 미치는 영향을 평가하는 용역. 사업면적 기준으로 산정.",
                 questions: ENV_QUESTIONS,
                 calcFn: calculateEnvironmentalFee,
                 genFn: generateEnvironmentalDocuments,
@@ -950,6 +967,7 @@
             },
             traffic: {
                 label: "교통영향평가",
+                설명: "건축물·개발사업이 완공 후 주변 도로 교통에 미치는 영향을 분석하는 용역. 건축물 용도·사업면적 기준으로 산정.",
                 questions: TRAFFIC_QUESTIONS,
                 calcFn: calculateTrafficImpactFee,
                 genFn: generateTrafficImpactDocuments,
@@ -973,6 +991,7 @@
             },
             pipecleaning: {
                 label: "상수도관망 세척",
+                설명: "이미 묻혀있는 노후 상수도관 내부를 세척해 수질을 개선하는 용역. 세척 연장·관경·적용 공법 기준으로 산정. 관을 새로 묻는 공사가 아님.",
                 questions: PIPECLEANING_QUESTIONS,
                 calcFn: calculatePipeCleaningFee,
                 genFn: generatePipeCleaningDocuments,
@@ -987,6 +1006,7 @@
             },
             road_detail: {
                 label: "도로 실시설계",
+                설명: "도로를 새로 내거나 확장하는 공사의 실시설계 용역. 노선연장, 교량·터널 포함 여부, 차로수 기준으로 산정.",
                 questions: ROAD_DETAIL_QUESTIONS,
                 calcFn: calculateRoadDetailFee,
                 genFn: generateRoadDetailDocuments,
@@ -1021,6 +1041,7 @@
             },
             post_eia: {
                 label: "사후환경영향조사",
+                설명: "환경영향평가를 받은 사업이 착공·준공 이후 실제로 주변 환경에 어떤 영향을 미치는지 주기적으로 추적 조사하는 용역.",
                 questions: POST_EIA_QUESTIONS,
                 calcFn: calculatePostEnvironmentalMonitoringFee,
                 genFn: generatePostEnvironmentalMonitoringDocuments,
@@ -1040,6 +1061,7 @@
             },
             design_safety_review: {
                 label: "설계의 안전성 검토",
+                설명: "건설공사 설계 단계에서 안전성(DFS, Design for Safety)을 검토하는 용역. 공사비·시설물 유형 기준으로 산정.",
                 questions: DFS_QUESTIONS,
                 calcFn: calculateDesignSafetyReviewFee,
                 genFn: generateDesignSafetyReviewDocuments,
@@ -1053,6 +1075,7 @@
             },
             waterworks: {
                 label: "상수도(타당성조사·기본설계·실시설계·기본및실시설계)",
+                설명: "정수장·배수지·가압장·관로 등 상수도 시설을 새로 짓거나 바꾸는 설계 용역. 설계 단계(타당성조사~기본및실시설계)와 시설 용량·관로연장 기준으로 산정. 기존 관을 세척만 하는 건 '상수도관망 세척'임.",
                 questions: WATERWORKS_QUESTIONS,
                 calcFn: calculateWaterworksFee,
                 genFn: generateWaterworksDocuments,
@@ -1084,6 +1107,18 @@
         let pendingMode = null; // 질문 대본 흐름이 아닌 별도 입력을 기다리는 중인지(예: 추가요구사항 자유 텍스트)
         let lastTechnicalRows = []; // 품셈 계산 결과 — AI에게 "이미 포함된 항목"으로 알려줘서 중복 조항을 막는 용도
         let extraRequirementItems = []; // 사용자가 확인한 과업지시서 추가 조항(문장 배열)
+
+        // ── 복합 용역(여러 품셈 묶음, 최대 3개) ──────────────────────────────────────
+        // 품목을 하나씩 "분절"해서 질문한다 — A품목 질문이 다 끝나야 B품목 질문이 시작된다.
+        // 용역명/발주기관명/과업대상지/과업기간일수는 전 품목이 같은 질문 id를 쓰고 있어서
+        // (SERVICES 전부 공통), 1번째 품목에서만 실제로 묻고 commonAnswers에 저장해뒀다가
+        // 2번째 품목부터는 answers에 미리 채워넣어 findNextQuestionIndex가 알아서 건너뛰게 한다.
+        const MAX_COMBINED_ITEMS = 3;
+        let combinedSelections = []; // [{key, label}]
+        let combinedAnswers = {};    // { [key]: {...답변} }
+        let combinedSegmentIndex = 0;
+        let commonAnswers = {};
+        let pendingCatalogKeys = null; // 지금 "품목을 고르는" 화면에서 후보로 보여줄 key 목록(null=전체)
 
         function escapeHtml(s) {
             return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -1122,6 +1157,11 @@
             lastTechnicalRows = [];
             extraRequirementItems = [];
             lastAskedQuestionId = null;
+            combinedSelections = [];
+            combinedAnswers = {};
+            combinedSegmentIndex = 0;
+            commonAnswers = {};
+            pendingCatalogKeys = null;
             for (const k of Object.keys(answers)) delete answers[k];
             renderSidePanel();
             askServiceChoice();
@@ -1129,29 +1169,181 @@
 
         resetBtn.addEventListener('click', startConversation);
 
-        function askServiceChoice() {
+        function askServiceChoice(catalogKeys) {
+            pendingCatalogKeys = catalogKeys || null;
             showComposer(true, 'text');
-            inputEl.placeholder = '궁금한 점이 있으면 여기에 적어주세요';
-            const bubble = appendBubble('system',
-                '안녕하세요. 어떤 산출내역서·과업지시서를 만들어드릴까요?');
+            inputEl.placeholder = '예: "아파트 진입로 확장 도로인데 교량이 하나 있어요" 처럼 편하게 설명해주세요';
+            const bubble = appendBubble('system', combinedSelections.length
+                ? '추가로 포함하실 용역을 설명해주세요. 편하게 적어주시면 돼요.'
+                : '안녕하세요. 어떤 용역을 하려고 하시나요? 편하게 설명해주셔도 되고, 발주기관 지침·공고문을 ' +
+                  '그대로 붙여넣으셔도 괜찮아요.');
             const row = document.createElement('div');
             row.className = 'bubble-doc-choice';
-            Object.entries(SERVICES).forEach(([key, svc]) => {
+            const listBtn = document.createElement('button');
+            listBtn.type = 'button';
+            listBtn.className = 'btn btn-secondary';
+            listBtn.textContent = '목록에서 직접 고르기';
+            listBtn.addEventListener('click', () => { row.remove(); renderServiceListFallback(); });
+            row.appendChild(listBtn);
+            bubble.appendChild(row);
+            scrollToBottom();
+        }
+
+        // classifyServiceRequest에 넘길 후보 목록 — 자유 텍스트 분류(submitServiceClassification)와
+        // PDF 첨부 분류(handlePdfFile)가 똑같이 쓴다(2026-12-11, 코드 리뷰에서 중복 발견해 하나로 뺌).
+        function buildClassificationCandidates() {
+            const keys = pendingCatalogKeys || Object.keys(SERVICES);
+            return keys.map((key) => ({ key, label: SERVICES[key].label, 설명: SERVICES[key].설명 || '' }));
+        }
+
+        // 설명 한 줄만 적든, 발주기관 지침 문서 전체를 붙여넣든 같은 경로로 들어온다 — 길이만
+        // 다를 뿐 분류 함수는 똑같이 "후보 중 가장 가까운 걸 골라라"로 동작한다.
+        async function submitServiceClassification(text) {
+            const thinking = appendBubble('system', '어떤 용역인지 살펴보고 있어요...');
+            try {
+                const 후보 = buildClassificationCandidates();
+                const { data } = await classifyServiceRequest({ 설명: text, 후보 });
+                renderClassificationResult(thinking, data.candidates || []);
+            } catch (e) {
+                thinking.textContent = '설명을 분석하는 중 문제가 생겼어요: ' + (e.message || String(e));
+                renderServiceListFallback();
+            }
+        }
+
+        function renderClassificationResult(bubble, candidates) {
+            const keys = pendingCatalogKeys || Object.keys(SERVICES);
+            const valid = candidates.filter((c) => keys.includes(c.key) && SERVICES[c.key]);
+            if (!valid.length) {
+                bubble.textContent = '어떤 용역인지 정확히 못 찾았어요. 아래 목록에서 골라주시겠어요?';
+                renderServiceListFallback();
+                return;
+            }
+            const row = document.createElement('div');
+            row.className = 'bubble-doc-choice';
+            const top = valid[0];
+            const topSvc = SERVICES[top.key];
+            if (valid.length === 1 || top.confidence >= 0.7) {
+                bubble.textContent = `"${topSvc.label}" 용역을 찾으시는 것 같아요` +
+                    (top.reason ? ` (${top.reason})` : '') + '. 이걸로 진행할까요?';
+                const yesBtn = document.createElement('button');
+                yesBtn.type = 'button';
+                yesBtn.className = 'btn btn-primary';
+                yesBtn.textContent = '네, 이걸로 진행';
+                yesBtn.addEventListener('click', () => { row.remove(); pickService(top.key); });
+                const noBtn = document.createElement('button');
+                noBtn.type = 'button';
+                noBtn.className = 'btn btn-secondary';
+                noBtn.textContent = '아니에요, 목록에서 고를게요';
+                noBtn.addEventListener('click', () => { row.remove(); renderServiceListFallback(); });
+                row.appendChild(yesBtn);
+                row.appendChild(noBtn);
+            } else {
+                bubble.textContent = '이 중에 찾으시는 용역이 있나요?';
+                valid.forEach((c) => {
+                    const svc = SERVICES[c.key];
+                    const btn = document.createElement('button');
+                    btn.type = 'button';
+                    btn.className = 'btn btn-secondary';
+                    btn.textContent = svc.label;
+                    btn.addEventListener('click', () => { row.remove(); pickService(c.key); });
+                    row.appendChild(btn);
+                });
+                const noneBtn = document.createElement('button');
+                noneBtn.type = 'button';
+                noneBtn.className = 'btn btn-secondary';
+                noneBtn.textContent = '찾는 게 없어요(전체 목록)';
+                noneBtn.addEventListener('click', () => { row.remove(); renderServiceListFallback(); });
+                row.appendChild(noneBtn);
+            }
+            bubble.appendChild(row);
+            scrollToBottom();
+        }
+
+        function pickService(key) {
+            const svc = SERVICES[key];
+            appendBubble('user', escapeHtml(svc.label));
+            afterServicePicked(key);
+        }
+
+        // AI가 못 찾았거나, 사용자가 직접 고르고 싶을 때 쓰는 탈출구 — 옛 바둑판식 버튼 나열
+        // 그대로(단, 이미 고른 품목은 다시 안 보여줌 — pendingCatalogKeys로 범위 제한).
+        function renderServiceListFallback() {
+            const keys = pendingCatalogKeys || Object.keys(SERVICES);
+            const bubble = appendBubble('system', '아래 목록에서 골라주세요.');
+            const row = document.createElement('div');
+            row.className = 'bubble-doc-choice';
+            keys.forEach((key) => {
+                const svc = SERVICES[key];
                 const btn = document.createElement('button');
                 btn.type = 'button';
                 btn.className = 'btn btn-secondary';
                 btn.textContent = svc.label;
-                btn.addEventListener('click', () => {
-                    row.remove();
-                    appendBubble('user', escapeHtml(svc.label));
-                    currentService = key;
-                    QUESTIONS = svc.questions;
-                    askQuestion();
-                });
+                btn.addEventListener('click', () => { row.remove(); pickService(key); });
                 row.appendChild(btn);
             });
             bubble.appendChild(row);
             scrollToBottom();
+        }
+
+        // 품목 하나를 고른 직후 — 조합(최대 3개)에 추가하고, 더 담을지 물어본다. 다 담았으면(또는
+        // "아니요"를 고르면) 품목별로 분절된 질문 흐름을 시작한다.
+        function afterServicePicked(key) {
+            combinedSelections.push({ key, label: SERVICES[key].label });
+            if (combinedSelections.length >= MAX_COMBINED_ITEMS) {
+                appendBubble('system', `최대 ${MAX_COMBINED_ITEMS}개까지 선택하셨어요. 이제 하나씩 여쭤볼게요.`);
+                startSegmentedQuestions();
+                return;
+            }
+            const bubble = appendBubble('system',
+                `"${SERVICES[key].label}" 선택하셨어요. 혹시 이 용역과 함께 다른 품목도 포함하시겠어요? ` +
+                `(최대 ${MAX_COMBINED_ITEMS}개까지 가능해요)`);
+            const row = document.createElement('div');
+            row.className = 'bubble-doc-choice';
+            const noBtn = document.createElement('button');
+            noBtn.type = 'button';
+            noBtn.className = 'btn btn-primary';
+            noBtn.textContent = '아니요, 이것만 진행';
+            noBtn.addEventListener('click', () => { row.remove(); startSegmentedQuestions(); });
+            const yesBtn = document.createElement('button');
+            yesBtn.type = 'button';
+            yesBtn.className = 'btn btn-secondary';
+            yesBtn.textContent = '네, 추가할래요';
+            yesBtn.addEventListener('click', () => {
+                row.remove();
+                appendBubble('user', '추가할래요');
+                const remaining = Object.keys(SERVICES).filter((k) => !combinedSelections.some((s) => s.key === k));
+                askServiceChoice(remaining);
+            });
+            row.appendChild(noBtn);
+            row.appendChild(yesBtn);
+            bubble.appendChild(row);
+            scrollToBottom();
+        }
+
+        function startSegmentedQuestions() {
+            combinedSegmentIndex = 0;
+            combinedAnswers = {};
+            commonAnswers = {};
+            beginSegment();
+        }
+
+        // 품목 하나의 질문 흐름을 시작한다 — 2번째 품목부터는 용역명/발주기관명/과업대상지/
+        // 과업기간일수를 commonAnswers로 미리 채워넣어서 findNextQuestionIndex가 자동으로
+        // 건너뛰게 한다(모든 품목이 이 4개를 같은 질문 id로 쓰고 있어서 가능한 방식).
+        function beginSegment() {
+            const sel = combinedSelections[combinedSegmentIndex];
+            currentService = sel.key;
+            QUESTIONS = SERVICES[sel.key].questions;
+            for (const k of Object.keys(answers)) delete answers[k];
+            Object.assign(answers, commonAnswers);
+            // 다른 품목끼리 질문 id가 겹칠 수 있다(예: 도로실시·상수도 둘 다 "공사성격"을 씀) —
+            // 리셋 안 하면 새 품목의 첫 질문이 이전 품목 마지막 질문과 id가 같을 때 askQuestion의
+            // 중복방지 가드에 걸려 아무것도 안 뜨는 채로 멈춘다(2026-12-11, 코드 리뷰에서 발견).
+            lastAskedQuestionId = null;
+            if (combinedSelections.length > 1) {
+                appendBubble('system', `이제 "${sel.label}" 품목에 대해 몇 가지 여쭤볼게요.`);
+            }
+            askQuestion();
         }
 
         // "다음으로 물어야 할 질문"을 매번 answers 상태에서 새로 찾는다(고정된 qIndex++ 방식이
@@ -1172,7 +1364,24 @@
         function askQuestion() {
             qIndex = findNextQuestionIndex();
             renderSidePanel();
-            if (qIndex === -1) { runPreview(); return; }
+            if (qIndex === -1) {
+                if (combinedSelections.length > 1) {
+                    const sel = combinedSelections[combinedSegmentIndex];
+                    combinedAnswers[sel.key] = { ...answers };
+                    if (combinedSegmentIndex === 0) {
+                        commonAnswers = {
+                            용역명: answers.용역명, 발주기관명: answers.발주기관명,
+                            과업대상지: answers.과업대상지, 과업기간일수: answers.과업기간일수,
+                        };
+                    }
+                    combinedSegmentIndex++;
+                    if (combinedSegmentIndex < combinedSelections.length) { beginSegment(); return; }
+                    runCombinedPreview();
+                    return;
+                }
+                runPreview();
+                return;
+            }
             const q = QUESTIONS[qIndex];
 
             // 보조창에서 "지금 묻는 질문"이 아닌 다른(뒤쪽) 질문에 먼저 답했을 때는, 대화창에
@@ -1375,8 +1584,16 @@
                 submitAnswer(q, raw, raw);
                 return;
             }
-            // 지금은 버튼/선택지로 답해야 하는 화면이거나, 질문 흐름이 아닌 다른 화면(서비스 선택,
-            // 결과 확인 등)이다 — 이 입력은 "답변"이 아니라 "질문"으로 보고 AI가 설명해준다.
+            // 아직 품목을 고르기 전(=서비스 선택 화면)이면, 이 입력은 "질문"이 아니라 "어떤
+            // 용역인지에 대한 설명"이다 — 분류 함수로 보낸다.
+            if (!currentService && QUESTIONS.length === 0) {
+                inputEl.value = '';
+                appendBubble('user', escapeHtml(raw));
+                submitServiceClassification(raw);
+                return;
+            }
+            // 그 외에는 버튼/선택지로 답해야 하는 화면이거나, 질문 흐름이 아닌 다른 화면(결과
+            // 확인 등)이다 — 이 입력은 "답변"이 아니라 "질문"으로 보고 AI가 설명해준다.
             inputEl.value = '';
             appendBubble('user', escapeHtml(raw));
             askAiExplain(raw);
@@ -1402,6 +1619,72 @@
 
         sendBtn.addEventListener('click', handleTextSubmit);
         inputEl.addEventListener('keydown', (e) => { if (e.key === 'Enter') handleTextSubmit(); });
+
+        // ── 지침 문서(PDF) 첨부 — 서버에 파일을 올리지 않고 브라우저 안에서(pdf.js) 텍스트만
+        // 뽑아 기존 분류 함수(classifyServiceRequest)에 그대로 넘긴다. 글자가 아예 안 뽑히면
+        // 스캔 이미지 PDF로 보고 반송한다(OCR은 하지 않는다는 기존 방침, 2026-12-09 설계).
+        async function extractPdfText(file) {
+            const buf = await file.arrayBuffer();
+            const pdf = await pdfjsLib.getDocument({ data: buf }).promise;
+            let text = '';
+            for (let i = 1; i <= pdf.numPages; i++) {
+                const page = await pdf.getPage(i);
+                const content = await page.getTextContent();
+                text += content.items.map((it) => it.str).join(' ') + '\n';
+            }
+            return text.trim();
+        }
+
+        async function handlePdfFile(file) {
+            if (file.type !== 'application/pdf') {
+                appendBubble('system', 'PDF 파일만 첨부할 수 있어요.');
+                return;
+            }
+            if (currentService || QUESTIONS.length > 0) {
+                appendBubble('system', '지금은 질문에 답하는 중이라 문서 분석은 어려워요. "처음부터 다시"를 누르고 다시 시도해주세요.');
+                return;
+            }
+            appendBubble('user', `📎 ${escapeHtml(file.name)}`);
+            const thinking = appendBubble('system', '문서를 읽고 있어요...');
+            let text;
+            try {
+                text = await extractPdfText(file);
+            } catch (e) {
+                thinking.textContent = 'PDF를 읽는 중 문제가 생겼어요: ' + (e.message || String(e));
+                return;
+            }
+            if (text.length < 30) {
+                thinking.textContent = '이 PDF는 이미지로 스캔된 문서 같아요(글자를 못 읽었어요). 내용을 복사해서 텍스트로 붙여넣어 주시겠어요?';
+                return;
+            }
+            thinking.textContent = '문서를 분석하고 있어요...';
+            try {
+                const 후보 = buildClassificationCandidates();
+                const { data } = await classifyServiceRequest({ 설명: text.slice(0, 8000), 후보 });
+                renderClassificationResult(thinking, data.candidates || []);
+            } catch (e) {
+                thinking.textContent = '문서를 분석하는 중 문제가 생겼어요: ' + (e.message || String(e));
+                renderServiceListFallback();
+            }
+        }
+
+        btnAttachPdf.addEventListener('click', () => pdfInput.click());
+        pdfInput.addEventListener('change', () => {
+            const file = pdfInput.files[0];
+            pdfInput.value = '';
+            if (file) handlePdfFile(file);
+        });
+
+        // 드래그&드롭 — 아무 처리도 안 하면 브라우저가 PDF를 그냥 새 탭/페이지로 통째로 열어버린다
+        // (2026-12-11, 실사용 중 발견) — document 전체에서 기본 동작을 막고, 드롭된 파일이 있으면
+        // 받아서 처리한다.
+        ['dragover', 'drop'].forEach((evt) => {
+            document.addEventListener(evt, (e) => e.preventDefault());
+        });
+        document.addEventListener('drop', (e) => {
+            const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+            if (file) handlePdfFile(file);
+        });
 
         function renderStatementHtml(statement) {
             const rows = statement.rows.map((r) =>
@@ -1442,6 +1725,65 @@
                 scrollToBottom();
             } catch (e) {
                 appendBubble('system', '계산 중 문제가 생겼어요: ' + escapeHtml(e.message || String(e)));
+            }
+        }
+
+        // 복합 용역(품목 2~3개 묶음) 미리보기/생성 — 단일 품목과 달리 추가요구사항(AI 조항 초안)
+        // 단계는 아직 안 만듦(각 품목 과업지시서를 합치는 문제와 별개 작업이라 범위 밖으로 둠).
+        function buildCombinedSelections() {
+            return combinedSelections.map((sel) => ({
+                serviceKey: sel.key,
+                input: SERVICES[sel.key].buildCalcInput(combinedAnswers[sel.key]),
+            }));
+        }
+
+        async function runCombinedPreview() {
+            showComposer(false);
+            appendBubble('system', '감사합니다. 알려주신 내용으로 전체 산출내역서를 계산해볼게요...');
+            try {
+                const { data } = await calculateCombinedFee({ selections: buildCombinedSelections() });
+                const bubble = appendBubble('system', renderStatementHtml(data.statement));
+
+                const row = document.createElement('div');
+                row.className = 'bubble-doc-choice';
+                const yesBtn = document.createElement('button');
+                yesBtn.type = 'button';
+                yesBtn.className = 'btn btn-primary';
+                yesBtn.textContent = '네, 이대로 만들어주세요';
+                yesBtn.addEventListener('click', () => { row.remove(); runCombinedGenerate(); });
+                row.appendChild(yesBtn);
+                bubble.appendChild(row);
+                showComposer(true, 'text');
+                inputEl.placeholder = '계산 결과가 궁금하면 여기에 물어보세요';
+                scrollToBottom();
+            } catch (e) {
+                appendBubble('system', '계산 중 문제가 생겼어요: ' + escapeHtml(e.message || String(e)));
+            }
+        }
+
+        async function runCombinedGenerate() {
+            appendBubble('system', '과업지시서와 산출내역서를 만들고 있어요. 잠시만 기다려주세요...');
+            try {
+                const { data } = await generateCombinedDocuments({
+                    용역명: commonAnswers.용역명,
+                    발주기관명: commonAnswers.발주기관명,
+                    과업대상지: commonAnswers.과업대상지,
+                    과업기간일수: commonAnswers.과업기간일수,
+                    selections: buildCombinedSelections(),
+                });
+                const bubble = appendBubble('system', '다 됐습니다! 아래에서 내려받으세요.');
+                const combinedSuffix = combinedSelections.map((s) => SERVICES[s.key].fileSuffix).join('+');
+
+                const links = document.createElement('div');
+                links.className = 'bubble-doc-choice';
+                links.appendChild(makeDownload(data.xlsxBase64, `${data.fileBaseName}_${combinedSuffix}_내역서.xlsx`,
+                    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', '⬇ 산출내역서(.xlsx)'));
+                links.appendChild(makeDownload(data.hwpxBase64, `${data.fileBaseName}_과업지시서.hwpx`,
+                    'application/vnd.hancom.hwpx', '⬇ 과업지시서(.hwpx)'));
+                bubble.appendChild(links);
+                scrollToBottom();
+            } catch (e) {
+                appendBubble('system', '생성 중 문제가 생겼어요: ' + escapeHtml(e.message || String(e)));
             }
         }
 

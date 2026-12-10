@@ -26,6 +26,20 @@
             <p class="card-desc" id="accountEmail">불러오는 중…</p>
         </div>
 
+        <div class="card" style="padding: 26px 28px; margin-bottom: 20px;">
+            <h2 class="section-title">이용권</h2>
+            <p class="card-desc" id="ticketStatusText">불러오는 중…</p>
+            <div class="panel-progress" style="margin-bottom: 20px;"><div id="ticketBar" style="width:0%"></div></div>
+            <p class="card-desc" id="referralBonusToast" style="display:none; color: var(--success);"></p>
+            <p class="card-desc" style="margin-bottom: 10px;">
+                친구에게 아래 링크를 공유하고, 친구가 가입 후 확인하면 이용권 3회가 추가로 쌓여요. 추천 횟수엔 제한이 없어요.
+            </p>
+            <div style="display:flex; gap:8px;">
+                <input type="text" id="referralLinkInput" class="input" readonly style="flex:1;">
+                <button type="button" class="btn btn-secondary" id="btnCopyReferralLink">복사</button>
+            </div>
+        </div>
+
         <div class="card" style="padding: 26px 28px;">
             <h2 class="section-title">비밀번호 변경</h2>
             <form id="pwForm">
@@ -47,11 +61,51 @@
     </main>
 
     <script type="module">
-        import { checkAuthState, changePassword } from './js/auth.js';
+        import { checkAuthState, changePassword, auth } from './js/auth.js';
+        import { getFunctions, httpsCallable } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-functions.js";
 
-        checkAuthState((user) => {
+        const functions = getFunctions(auth.app, "asia-northeast3");
+        const getMyProfile = httpsCallable(functions, "getMyProfile");
+        const acknowledgeReferralBonus = httpsCallable(functions, "acknowledgeReferralBonus");
+
+        function renderTicketCard(profile) {
+            const remaining = Number(profile.generationsRemaining) || 0;
+            const earned = Number(profile.generationsEarnedTotal) || 1;
+            document.getElementById('ticketStatusText').innerText = `이용권 ${remaining} / ${earned} 남음`;
+            document.getElementById('ticketBar').style.width = `${Math.max(0, Math.min(100, remaining / earned * 100))}%`;
+
+            const link = new URL(`login.html?ref=${encodeURIComponent(profile.referralCode || '')}`, location.href).href;
+            document.getElementById('referralLinkInput').value = link;
+
+            if (Number(profile.unseenReferralBonus) > 0) {
+                const toast = document.getElementById('referralBonusToast');
+                toast.style.display = 'block';
+                toast.innerText = `축하해요! 친구가 추천을 확인해서 이용권 ${profile.unseenReferralBonus * 3}회가 더 쌓였어요.`;
+                acknowledgeReferralBonus().catch((e) => console.error('알림 확인 처리 실패:', e));
+            }
+        }
+
+        checkAuthState(async (user) => {
             if (!user) return;
             document.getElementById('accountEmail').innerText = user.email;
+            try {
+                const { data } = await getMyProfile();
+                renderTicketCard(data.profile);
+            } catch (err) {
+                document.getElementById('ticketStatusText').innerText = '이용권 정보를 불러오지 못했어요.';
+                console.error('이용권 정보 조회 실패:', err);
+            }
+        });
+
+        document.getElementById('btnCopyReferralLink').addEventListener('click', async () => {
+            const input = document.getElementById('referralLinkInput');
+            try {
+                await navigator.clipboard.writeText(input.value);
+                alert('추천 링크를 복사했어요!');
+            } catch {
+                input.select();
+                alert('자동 복사에 실패했어요. 선택된 링크를 직접 복사해주세요(Ctrl+C).');
+            }
         });
 
         document.getElementById('pwForm').addEventListener('submit', async (e) => {
