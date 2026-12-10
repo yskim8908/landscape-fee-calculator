@@ -11,6 +11,7 @@ const pipeCleaningCalc = require("./serviceBlueprint/pipecleaning/calc.js");
 const roadDetailCalc = require("./serviceBlueprint/road_detail/calc.js");
 const postEiaCalc = require("./serviceBlueprint/postEnvironmentalMonitoring/calc.js");
 const dfsCalc = require("./serviceBlueprint/designSafetyReview/calc.js");
+const waterworksCalc = require("./serviceBlueprint/waterworks/calc.js");
 // 서식 라이브러리는 exceljs를 직접 require하지 않아(빌더 함수들이 워크북이 아니라
 // 이미 만들어진 워크시트만 건드린다) 배포 시 "소스코드 분석" 단계에 영향이 없다 — 최상단에서
 // 바로 불러와도 안전하다(exceljs 자체의 지연 로딩은 build*Excel 함수 안에서 그대로 유지).
@@ -165,11 +166,18 @@ exports.explainTerm = onCall(
           role: "system",
           content:
             "너는 '용역청사진'이라는 엔지니어링 용역 산출내역서·과업지시서 작성 도우미 서비스의 상담원이다. " +
-            "사용자는 지금 어떤 질문에 답해야 하는 화면을 보고 있는데, 그 내용이 생소해서 자유롭게 되물어보는 " +
-            "중이다. 쉬운 말로 친절하게, 2~4문장 정도로 짧게 답해라. 지금 화면에 뜬 내용을 참고는 하되, 그 " +
-            "범위 안으로 제한하지 말고 네가 아는 배경지식도 자유롭게 써서 설명해도 된다. 단, 법령·수치처럼 " +
-            "확신할 수 없는 세부사항은 단정하지 말고 '정확한 건 관련 법령이나 발주기관에 확인해보시는 게 " +
-            "좋아요' 식으로 안내해라 — 이 설명은 참고용이고, 실제 산정 숫자는 이 답변과 무관하게 정해진다.",
+            "사용자는 지금 화면에 뜬 질문(과 그 옆의 근거 설명)을 보고 있는데, 그 내용이 더 궁금해서 " +
+            "되물어보는 중이다.\n\n" +
+            "답변 원칙(우선순위 순):\n" +
+            "1. 아래 \"지금 화면에 뜬 내용\"에 이미 품셈·법령 근거가 적혀 있다면, 그 숫자·조건·배율을 " +
+            "반드시 그대로 활용해서 구체적으로 답해라. 네 멋대로 다른 숫자나 조건으로 바꿔 말하지 마라.\n" +
+            "2. \"지금 화면에 뜬 내용\"이 질문에 직접 답하지 못하는 부분만, 너의 일반적인 엔지니어링/행정 " +
+            "지식으로 보충 설명해라 — 이때는 \"(참고로, 일반적으로는~)\" 식으로 품셈 근거와 구분해서 말해라.\n" +
+            "3. 법령 조문 번호·정확한 금액처럼 네가 확신할 수 없는 세부사항만 \"정확한 건 관련 법령이나 " +
+            "발주기관에 확인해보시는 게 좋아요\"라고 안내해라 — 이미 화면에 적힌 근거를 다시 설명하면서 " +
+            "이 말로 얼버무리지는 마라.\n\n" +
+            "분량 제한은 없다 — 두루뭉술하게 짧게 끝내지 말고, 필요한 만큼 구체적으로 설명하되 군더더기 " +
+            "없이 써라. 쉬운 말로, 친절한 말투를 유지해라.",
         },
         { role: "user", content: `지금 화면에 뜬 내용:\n${현재맥락}\n\n사용자 질문:\n${사용자질문}` },
       ],
@@ -2196,6 +2204,346 @@ exports.generateDesignSafetyReviewDocuments = onCall({ memory: "512MiB", timeout
   const [xlsxBuf, hwpxBuf] = await Promise.all([
     buildDfsExcel({ 용역명, 발주기관명, 과업대상지, 공사비표시, 과업기간표시, input, criteriaRows, wageByGrade, criteriaResult, labor, statement, facilityType }),
     buildDfsDirective({ variant: input.variant, 용역명, 발주기관명, 과업대상지, 공사비표시, 과업기간표시 }),
+  ]);
+
+  return {
+    fileBaseName: 용역명,
+    도급예정액: statement.도급예정액,
+    statement,
+    xlsxBase64: xlsxBuf.toString("base64"),
+    hwpxBase64: hwpxBuf.toString("base64"),
+  };
+});
+
+// ── 용역청사진: 상수도(타당성조사/기본설계/실시설계/기본및실시설계) 대행비 산정(2026-12-09) ──
+// 상수도군 4단계를 waterworksCalc.js 하나가 처리한다(postEia/dfs와 동일한 설계 이유 — 단계별
+// 투입인원수 산정기준표 틀이 동일하고 계수(α 기울기)만 다르다). 단계는 postEia의 사업유형·
+// 진행단계 조합과 달리 직접 선택받는다(4지선다 하나).
+const WATERWORKS_STAGE_LABELS = {
+  feasibility: "타당성조사",
+  basic: "기본설계",
+  detail: "실시설계",
+  basic_detail: "기본및실시설계",
+};
+function waterworksVariant(단계) {
+  return Object.keys(WATERWORKS_STAGE_LABELS).find((k) => WATERWORKS_STAGE_LABELS[k] === 단계);
+}
+
+function assertWaterworksInput(data) {
+  const d = data || {};
+  const variant = waterworksVariant(d.단계);
+  if (!variant) {
+    throw new HttpsError("invalid-argument", `단계를 올바르게 선택해주세요. (${Object.values(WATERWORKS_STAGE_LABELS).join("/")})`);
+  }
+  const num = (v) => Math.max(0, Number(v) || 0);
+
+  const 관로연장 = num(d.관로연장);
+  if (관로연장 <= 0) {
+    throw new HttpsError("invalid-argument", "관로연장(km)을 올바르게 입력해주세요.");
+  }
+  const 취수용량 = num(d.취수용량);
+  const 정수용량 = num(d.정수용량);
+  const 고도처리용량 = num(d.고도처리용량);
+  // 가압장: 품셈 원문에 "타당성조사 단계 적용대상 없음"이라고 명시돼 있어 feasibility는 0 고정.
+  const 가압장용량 = variant === "feasibility" ? 0 : num(d.가압장용량);
+  const 배수지용량 = num(d.배수지용량);
+  if (취수용량 <= 0 && 정수용량 <= 0 && 고도처리용량 <= 0 && 가압장용량 <= 0 && 배수지용량 <= 0) {
+    throw new HttpsError("invalid-argument", "취수・정수・고도처리・가압장・배수지용량 중 하나 이상은 0보다 커야 합니다.");
+  }
+  const 터널연장 = num(d.터널연장);
+
+  const { 공사성격, 지역특성, 관경, 수종, 공사종류 } = waterworksCalc.CORR_VALUES;
+  if (!(d.공사성격 in 공사성격)) {
+    throw new HttpsError("invalid-argument", `공사성격을 올바르게 선택해주세요. (${Object.keys(공사성격).join("/")})`);
+  }
+  if (!(d.지역특성 in 지역특성)) {
+    throw new HttpsError("invalid-argument", `지역특성을 올바르게 선택해주세요. (${Object.keys(지역특성).join("/")})`);
+  }
+  if (!(d.관경 in 관경)) {
+    throw new HttpsError("invalid-argument", `관경을 올바르게 선택해주세요. (${Object.keys(관경).join("/")})`);
+  }
+  if (!(d.수종 in 수종)) {
+    throw new HttpsError("invalid-argument", `수종을 올바르게 선택해주세요. (${Object.keys(수종).join("/")})`);
+  }
+  if (!(d.공사종류 in 공사종류)) {
+    throw new HttpsError("invalid-argument", `공사종류를 올바르게 선택해주세요. (${Object.keys(공사종류).join("/")})`);
+  }
+
+  return {
+    variant,
+    단계: d.단계,
+    취수용량,
+    정수용량,
+    고도처리용량,
+    가압장용량,
+    배수지용량,
+    관로연장,
+    터널연장,
+    공사성격: d.공사성격,
+    지역특성: d.지역특성,
+    관경: d.관경,
+    수종: d.수종,
+    공사종류: d.공사종류,
+    rates: d.rates ? d.rates : {},
+  };
+}
+
+// 1회성 관리자 시딩 함수(seedWaterworksCriteria) — Firestore 업로드 완료 후 제거함
+// (2026-12-09, pumsem_waterworks_criteria_{feasibility:22,basic:27,detail:33,basic_detail:33}
+// 전부 업로드 확인됨 — road_detail 때와 동일한 관례: 쓰고 나면 바로 제거).
+
+async function runWaterworksCalculation(input) {
+  const db = admin.firestore();
+  const [criteriaRows, wageByGrade] = await Promise.all([
+    waterworksCalc.fetchCriteriaRows(db, input.variant),
+    waterworksCalc.fetchWageByGrade(db),
+  ]);
+  const criteriaResult = waterworksCalc.computeCriteriaResult(criteriaRows, input.variant, input);
+  const labor = waterworksCalc.computeLaborCost(criteriaResult, wageByGrade);
+  const statement = environmentCalc.computeStatement(labor.직접인건비, input.rates);
+  return { criteriaRows, wageByGrade, criteriaResult, labor, statement };
+}
+
+// 미리보기 — 금액 계산만 돌려준다(파일 생성 없음, AI 호출 없음이라 포인트 과금도 없음).
+exports.calculateWaterworksFee = onCall({ memory: "256MiB", timeoutSeconds: 30 }, async (request) => {
+  const uid = request.auth && request.auth.uid;
+  if (!uid) throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
+
+  const input = assertWaterworksInput(request.data);
+  const { criteriaResult, labor, statement } = await runWaterworksCalculation(input);
+
+  const technicalRows = labor.rows
+    .filter((r) => r.계 > 0)
+    .map((r) => ({ phase: r.phase, 업무구분: r.업무구분, 단위: r.단위, grades: r.grades, 기간: r.기간, 계: r.계 }));
+
+  return { technicalRows, 직접인건비: labor.직접인건비, statement };
+});
+
+const WATERWORKS_SECTOR_COL = 5; // 노임단가표 "건설" 열 — waterworksCalc.WAGE_FIELD와 일치
+const WATERWORKS_FACTOR_SHEET = "6.보정계수·환산계수 산출";
+const WATERWORKS_INSURANCE_SHEET = "9.엔지니어링공제비";
+
+async function buildWaterworksExcel({
+  용역명, 발주기관명, 과업대상지, 시설용량표시, 관로연장표시, 과업기간표시,
+  input, criteriaRows, wageByGrade, criteriaResult, labor, statement,
+}) {
+  const ExcelJS = require("exceljs");
+
+  const factorRows = criteriaRows.map((row, i) => {
+    const entry = {
+      업무구분: `[${row.phase}] ${row.업무구분}`,
+      적용배율: criteriaResult[i].적용배율,
+      비고: `환산계수${row.환산계수 || "없음"}`,
+    };
+    waterworksCalc.GRADES.forEach((g) => {
+      entry[`기준_${g}`] = row.grades[g] || "";
+      entry[`최종_${g}`] = criteriaResult[i].grades[g] || "";
+    });
+    return entry;
+  });
+
+  const 사업조건 = [
+    { 항목: "단계", 값: WATERWORKS_STAGE_LABELS[input.variant] },
+    { 항목: "시설용량(취수·정수·고도처리·가압장·배수지×2 중 최대)", 값: 시설용량표시 },
+    { 항목: "관로연장", 값: 관로연장표시 },
+    { 항목: "터널연장", 값: input.터널연장 > 0 ? waterworksCalc.formatLength(input.터널연장) : "없음" },
+    { 항목: "공사종류", 값: input.공사종류 },
+  ];
+  const corr = waterworksCalc.computeCorrectionFactors(input);
+  const 적용계수 = [
+    { 항목: "보정계수(공사성격)", 값: corr.공사성격, 설명: input.공사성격 },
+    { 항목: "보정계수(지역특성)", 값: corr.지역특성, 설명: input.지역특성 },
+    { 항목: "보정계수(관경)", 값: corr.관경, 설명: input.관경 },
+    { 항목: "보정계수(수종)", 값: corr.수종, 설명: input.수종 },
+    { 항목: "보정계수(공사종류)", 값: corr.공사종류, 설명: input.공사종류 },
+  ];
+  const 과업별시작행 = excelLib.factorSheetTaskStartRow(사업조건.length, 적용계수.length);
+
+  const laborItems = criteriaRows.map((row, i) => ({
+    업무구분: `[${row.phase}] ${row.업무구분}`,
+    단위: row.단위,
+    기간: labor.rows[i].기간 || 1,
+    counts: row.grades,
+    적용배율: excelLib.formulaCell(`'${WATERWORKS_FACTOR_SHEET}'!B${과업별시작행 + i}`, factorRows[i].적용배율),
+  }));
+  const { rows: waterworksLaborRows, 직접인건비 } = excelLib.buildLaborRows(laborItems, waterworksCalc.GRADES, wageByGrade, WATERWORKS_SECTOR_COL);
+  const waterworksMoneyCol = excelLib.gradeColLetter(waterworksCalc.GRADES.length + 3);
+  const laborRange = `${waterworksMoneyCol}3:${waterworksMoneyCol}${2 + laborItems.length}`;
+
+  const { rates } = statement;
+  const byType = Object.fromEntries(statement.rows.map((r) => [r.공종, r.금액]));
+  const 직접경비 = rates.직접경비;
+  const 제경비 = byType["제경비"];
+  const 기술료 = byType["기술료"];
+  const 소계 = 직접인건비 + 직접경비 + 제경비 + 기술료;
+  const 손해공제비기본값 = byType["손해공제비"];
+  const 합계 = 소계 + 손해공제비기본값;
+  const 부가세 = byType["부가가치세"];
+  const 총용역비 = statement.도급예정액;
+
+  const today = new Date();
+  const 연도 = `${today.getFullYear()}년`;
+  const 작성연월 = `${today.getFullYear()}년 ${today.getMonth() + 1}월`;
+
+  const wb = new ExcelJS.Workbook();
+
+  excelLib.buildCoverPageSheet(wb.addWorksheet("1.설계표지"), { 연도, 용역명, 발주기관명 });
+
+  excelLib.buildSummarySheet(wb.addWorksheet("2.갑지"), {
+    용역명,
+    작성연월,
+    사업위치: 과업대상지,
+    사업개요: [`단계 : ${WATERWORKS_STAGE_LABELS[input.variant]}`, `시설용량 : ${시설용량표시}`, `관로연장 : ${관로연장표시}`],
+    사업기간: 과업기간표시,
+    총용역비: excelLib.formulaCell("'3.총괄'!I12", 총용역비),
+    순용역비: excelLib.formulaCell("'3.총괄'!I10", 합계),
+    부가가치세: excelLib.formulaCell("'3.총괄'!I11", 부가세),
+    발주기관명,
+  });
+
+  excelLib.buildOverallSheet(wb.addWorksheet("3.총괄"), {
+    rows: [
+      { label: "1. 직접인건비", 노무비: excelLib.formulaCell(`SUM('5.투입인원수 산정'!${laborRange})`, 직접인건비), 합계금액: excelLib.formulaCell("E3", 직접인건비) },
+      { label: "2. 직접경비", 경비금액: excelLib.formulaCell("'7.경비'!F6", 직접경비), 합계금액: excelLib.formulaCell("G4", 직접경비) },
+      { label: "3. 제경비", 합계금액: excelLib.formulaCell("I3*110/100", 제경비), 비고: `직접인건비×${rates.제경비율}%` },
+      { label: "4. 기술료", 합계금액: excelLib.formulaCell("(I3+I5)*20/100", 기술료), 비고: `(직접인건비+제경비)×${rates.기술료율}%` },
+      { label: "소   계", 합계금액: excelLib.formulaCell("SUM(I3:I6)", 소계), bold: true },
+      { label: "5. 손해배상공제료", 합계금액: excelLib.formulaCell(`'${WATERWORKS_INSURANCE_SHEET}'!B5`, 손해공제비기본값), 비고: "엔지니어링공제조합 견적 반영" },
+      { label: "6. 절   사", 합계금액: 0, 비고: "미적용(정책 미정)" },
+      { label: "합   계", 합계금액: excelLib.formulaCell("SUM(I7:I9)", 합계), bold: true },
+      { label: "7. 부가가치세", 합계금액: excelLib.formulaCell("I10*10/100", 부가세), 비고: `합계×${rates.부가세율}%` },
+      { label: "총 용 역 비", 합계금액: excelLib.formulaCell("I10+I11", 총용역비), bold: true },
+    ],
+  });
+
+  const unitPriceItemDefs = criteriaResult.map((row, i) => ({
+    품목명: `[${row.phase}] ${row.업무구분}`,
+    기간: labor.rows[i].기간 || 1,
+    등급별: waterworksCalc.GRADES.filter((g) => row.grades[g] > 0).map((g) => ({ 등급: g, 인원: row.grades[g] })),
+  }));
+  excelLib.buildUnitPriceListSheet(wb.addWorksheet("4.일위대가"), {
+    items: excelLib.buildUnitPriceItems(unitPriceItemDefs, wageByGrade, WATERWORKS_SECTOR_COL),
+  });
+
+  const laborSheet = wb.addWorksheet("5.투입인원수 산정");
+  excelLib.buildLaborEstimateSheet(laborSheet, { GRADES: waterworksCalc.GRADES, rows: waterworksLaborRows });
+  excelLib.embedReferenceImages(wb, laborSheet, {
+    buffers: readCriteriaImages("waterworks", "투입인원수_산정기준", input.variant),
+    startCol: nextFreeCol(laborSheet), row: 0, width: 420, height: 594,
+  });
+
+  const factorSheet = wb.addWorksheet(WATERWORKS_FACTOR_SHEET);
+  const factorSheetResult = excelLib.buildFactorSheet(factorSheet, {
+    사업조건,
+    적용계수,
+    과업별적용: {
+      columns: [
+        { key: "업무구분", type: "name", header: "업 무 구 분" },
+        { key: "적용배율", type: "qty", header: "적용배율" },
+        { key: "비고", type: "note", header: "비 고" },
+        ...waterworksCalc.GRADES.map((g) => ({ key: `기준_${g}`, type: "qty", header: `${g}\n(기준)` })),
+        ...waterworksCalc.GRADES.map((g) => ({ key: `최종_${g}`, type: "qty", header: `${g}\n(최종)` })),
+      ],
+      rows: factorRows,
+    },
+  });
+  if (factorSheetResult.과업별시작행 !== 과업별시작행) {
+    throw new Error(`"5.투입인원수 산정"이 참조한 행(${과업별시작행})과 실제 "${WATERWORKS_FACTOR_SHEET}" 레이아웃이 어긋났다.`);
+  }
+  excelLib.embedReferenceImages(wb, factorSheet, {
+    buffers: readCriteriaImages("waterworks", "환산계수_보정계수", input.variant),
+    startCol: nextFreeCol(factorSheet), row: 0, width: 420, height: 594,
+  });
+
+  excelLib.buildListSheet(wb.addWorksheet("7.경비"), {
+    title: "단   가   산   출   서",
+    columns: [
+      { key: "항목", type: "name", header: "항 목" },
+      { key: "산출내역", type: "spec", header: "산 출 내 역", width: 32 },
+      { key: "수량", type: "qty", header: "수 량" },
+      { key: "단위", type: "unit", header: "단 위" },
+      { key: "단가", type: "amount", header: "단 가" },
+      { key: "금액", type: "amount", header: "금 액" },
+    ],
+    rows: buildDirectExpenseRows(직접경비, ["제출도서 인쇄비", "홍보비", "현장조사 경비"]),
+    totalColumns: ["금액"],
+  });
+
+  const wageTable = await environmentCalc.fetchWageTableRows(admin.firestore());
+  const wageSheet = wb.addWorksheet("8.노임단가");
+  excelLib.buildListSheet(wageSheet, {
+    title: "노   임   단   가",
+    columns: [
+      { key: "직종명", type: "name", header: "직 종 명", width: 14 },
+      ...["기계설비", "전기", "정보통신", "건설", "환경", "원자력", "기타"].map((f) => ({ key: f, type: "amount", header: f, width: 12 })),
+    ],
+    rows: wageTable,
+    totalColumns: [],
+  });
+  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 10, row: 0, width: 480, height: 679 });
+
+  excelLib.buildEngineeringInsuranceSheet(wb.addWorksheet(WATERWORKS_INSURANCE_SHEET), { 견적액: 손해공제비기본값 });
+
+  wb.eachSheet((ws) => excelLib.applyCleanPrintFrame(ws));
+
+  return Buffer.from(await wb.xlsx.writeBuffer());
+}
+
+async function buildWaterworksDirective({ variant, 용역명, 발주기관명, 과업대상지, 시설용량표시, 관로연장표시, 과업기간표시, input }) {
+  const templatePath = path.join(__dirname, "serviceBlueprint", "waterworks", "templates", `${variant}.hwpx`);
+  const zip = await JSZip.loadAsync(fs.readFileSync(templatePath));
+  const sectionNames = Object.keys(zip.files).filter((n) => /^Contents\/section\d+\.xml$/i.test(n));
+
+  const today = new Date().toISOString().slice(0, 10);
+  const valueByToken = {
+    "용역명": 용역명,
+    "날짜": today,
+    "발주기관명": 발주기관명,
+    "과업대상지": 과업대상지,
+    "시설용량": 시설용량표시,
+    "관로연장": 관로연장표시,
+    "공사종류": input.공사종류,
+    "과업기간": 과업기간표시,
+  };
+
+  for (const name of sectionNames) {
+    let xml = await zip.file(name).async("string");
+    xml = xml.replace(/\{\{([^}]+)\}\}/g, (m, token) => {
+      const value = valueByToken[token.trim()];
+      return value != null ? escapeXml(value) : m;
+    });
+    zip.file(name, xml);
+  }
+
+  return zip.generateAsync({ type: "nodebuffer" });
+}
+
+exports.generateWaterworksDocuments = onCall({ memory: "512MiB", timeoutSeconds: 60 }, async (request) => {
+  const uid = request.auth && request.auth.uid;
+  if (!uid) throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
+
+  const data = request.data || {};
+  const 용역명 = String(data.용역명 || "").trim();
+  const 발주기관명 = String(data.발주기관명 || "").trim();
+  const 과업대상지 = String(data.과업대상지 || "").trim();
+  const 과업기간일수 = Number(data.과업기간일수);
+  if (!용역명 || !발주기관명 || !과업대상지) {
+    throw new HttpsError("invalid-argument", "용역명·발주기관명·과업대상지를 모두 입력해주세요.");
+  }
+  if (!Number.isFinite(과업기간일수) || 과업기간일수 <= 0) {
+    throw new HttpsError("invalid-argument", "과업기간(일수)을 올바르게 입력해주세요.");
+  }
+
+  const input = assertWaterworksInput(data);
+  const { criteriaRows, wageByGrade, criteriaResult, labor, statement } = await runWaterworksCalculation(input);
+
+  const 시설용량표시 = waterworksCalc.formatCapacity(waterworksCalc.deriveCapacity(input));
+  const 관로연장표시 = waterworksCalc.formatLength(input.관로연장);
+  const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
+
+  const [xlsxBuf, hwpxBuf] = await Promise.all([
+    buildWaterworksExcel({ 용역명, 발주기관명, 과업대상지, 시설용량표시, 관로연장표시, 과업기간표시, input, criteriaRows, wageByGrade, criteriaResult, labor, statement }),
+    buildWaterworksDirective({ variant: input.variant, 용역명, 발주기관명, 과업대상지, 시설용량표시, 관로연장표시, 과업기간표시, input }),
   ]);
 
   return {

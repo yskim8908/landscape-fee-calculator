@@ -64,6 +64,8 @@
         const generatePostEnvironmentalMonitoringDocuments = httpsCallable(functions, "generatePostEnvironmentalMonitoringDocuments");
         const calculateDesignSafetyReviewFee = httpsCallable(functions, "calculateDesignSafetyReviewFee");
         const generateDesignSafetyReviewDocuments = httpsCallable(functions, "generateDesignSafetyReviewDocuments");
+        const calculateWaterworksFee = httpsCallable(functions, "calculateWaterworksFee");
+        const generateWaterworksDocuments = httpsCallable(functions, "generateWaterworksDocuments");
         const draftAdditionalDirectiveClauses = httpsCallable(functions, "draftAdditionalDirectiveClauses");
         const explainTerm = httpsCallable(functions, "explainTerm");
 
@@ -801,6 +803,137 @@
             },
         ];
 
+        // ── 질문 대본 — 「건설엔지니어링 대가 등에 관한 기준」[별표1] 상수도분야 투입인원수
+        // 산정기준에 근거. yongyeok/functions/serviceBlueprint/waterworks/calc.js와 1:1 대응.
+        // 가압장용량은 타당성조사 단계에선 품셈 원문에 "적용대상 없음"이라 아예 안 묻는다
+        // (condition으로 건너뜀). 시설용량 항목들은 "해당 시설이 없으면 0" — 교량·터널처럼
+        // 보조창(문진표)에서 0을 입력해도 걸러지지 않으니, 0을 넣어야 할 때는 오른쪽 문진표를
+        // 이용해달라고 힌트에 적어둔다(2026-12-09, road_detail과 동일한 이유).
+        const WATERWORKS_QUESTIONS = [
+            {
+                id: "용역명", type: "text",
+                ask: "안녕하세요. AI채팅이 상수도 설계용역 산출내역서와 과업지시서 작성을 도와드릴게요.\n먼저, 이번 용역의 정식 명칭이 뭔가요?",
+                hint: "과업지시서 표지와 본문에 그대로 들어갑니다.",
+                placeholder: "예: OO시 상수도 정비사업 실시설계 용역",
+            },
+            {
+                id: "발주기관명", type: "text",
+                ask: "발주하시는 기관(또는 회사) 이름을 알려주세요.",
+                placeholder: "예: OO시청",
+            },
+            {
+                id: "과업대상지", type: "text",
+                ask: "사업 대상지 위치를 알려주세요.",
+                placeholder: "예: OO시 OO동 일원",
+            },
+            {
+                id: "단계", type: "choice",
+                ask: "어느 설계단계인가요?",
+                hint: "단계마다 투입인원수 기준표가 따로 있고, 환산계수 공식의 기울기(α)도 타당성조사·기본설계는 완만하게, 실시설계·기본및실시설계는 더 가파르게 적용돼요.",
+                choices: [
+                    { label: "타당성조사", value: "타당성조사" },
+                    { label: "기본설계", value: "기본설계" },
+                    { label: "실시설계", value: "실시설계" },
+                    { label: "기본및실시설계", value: "기본및실시설계" },
+                ],
+            },
+            {
+                id: "관로연장", type: "number",
+                ask: "관로연장은 총 몇 km인가요?",
+                hint: "5km를 기준으로 환산계수가 매겨져요(5km 미만은 그대로, 이상이면 체증적으로 늘어남).",
+                placeholder: "예: 12",
+            },
+            {
+                id: "취수용량", type: "number",
+                ask: "취수시설 용량은 몇 ㎥/일인가요?",
+                hint: "해당 시설이 없으면 0으로 입력해주세요(오른쪽 문진표에서 입력하시면 0도 바로 반영돼요). 2만㎥/일을 기준으로 환산계수가 매겨집니다.",
+                placeholder: "예: 15000",
+            },
+            {
+                id: "정수용량", type: "number",
+                ask: "정수시설 용량은 몇 ㎥/일인가요?",
+                hint: "해당 시설이 없으면 0으로 입력해주세요(오른쪽 문진표 이용).",
+                placeholder: "예: 30000",
+            },
+            {
+                id: "고도처리용량", type: "number",
+                ask: "고도정수처리시설 용량은 몇 ㎥/일인가요?",
+                hint: "해당 시설이 없으면 0으로 입력해주세요(오른쪽 문진표 이용).",
+                placeholder: "예: 10000",
+            },
+            {
+                id: "가압장용량", type: "number", condition: (a) => a.단계 !== "타당성조사",
+                ask: "가압장 용량은 몇 ㎥/일인가요?",
+                hint: "타당성조사 단계는 품셈 원문에 가압장이 적용대상이 아니라 이 질문을 건너뛰었어요. 해당 시설이 없으면 0으로 입력해주세요(오른쪽 문진표 이용).",
+                placeholder: "예: 8000",
+            },
+            {
+                id: "배수지용량", type: "number",
+                ask: "배수지 용량은 몇 톤인가요?",
+                hint: "해당 시설이 없으면 0으로 입력해주세요(오른쪽 문진표 이용). 시설용량 비교 시엔 배수지 값이 2배로 환산돼 반영돼요(품셈 원문 각주).",
+                placeholder: "예: 12000",
+            },
+            {
+                id: "터널연장", type: "number",
+                ask: "관로 중 터널 구간이 있다면 연장이 몇 km인가요?",
+                hint: "없으면 0으로 입력해주세요(오른쪽 문진표 이용). 1km를 기준으로 환산계수가 매겨집니다.",
+                placeholder: "예: 0.5",
+            },
+            {
+                id: "공사성격", type: "choice",
+                ask: "공사성격을 선택해주세요.",
+                hint: "신설·확장이 가장 큰 배율(1.0)이고, 기존부지·노선을 활용하는 단순확장(0.8), 개량(0.7) 순으로 작업량이 적어 배율도 작아져요.",
+                choices: [
+                    { label: "신설·확장", value: "신설·확장" },
+                    { label: "단순확장(기존부지·노선활용)", value: "단순확장" },
+                    { label: "개량", value: "개량" },
+                ],
+            },
+            {
+                id: "지역특성", type: "choice",
+                ask: "지역특성을 선택해주세요.",
+                hint: "도심(시가지를 형성하고 있는 지역)은 지장물·민원이 많아 일반(도시지역 이외 지역)보다 배율이 높게(1.1) 적용돼요.",
+                choices: [{ label: "도심", value: "도심" }, { label: "일반", value: "일반" }],
+            },
+            {
+                id: "관경", type: "choice",
+                ask: "관로의 대표 관경(지름)을 선택해주세요.",
+                hint: "구간별로 관경이 섞여 있으면 원래는 연장 가중평균을 적용하지만, 이 앱은 노선 전체가 균일한 조건이라고 가정하고 대표 관경 하나만 받습니다(도로 실시설계 바구니와 동일한 단순화 방침).",
+                choices: [
+                    { label: "1,500mm 이상", value: "1500이상" },
+                    { label: "1,000~1,500mm 미만", value: "1000~1500미만" },
+                    { label: "700~1,000mm 미만", value: "700~1000미만" },
+                    { label: "700mm 미만", value: "700미만" },
+                ],
+            },
+            {
+                id: "수종", type: "choice",
+                ask: "수종(용수 종류)을 선택해주세요.",
+                hint: "공업용수는 생활용수보다 배율이 낮게(0.8) 적용돼요.",
+                choices: [{ label: "생활용수", value: "생활용수" }, { label: "공업용수", value: "공업용수" }],
+            },
+            {
+                id: "공사종류", type: "choice",
+                ask: "공사종류(시설 구성)를 선택해주세요.",
+                hint: "정수·관로·고도처리·배수시설을 다 포함하면 배율 1.0(가장 큼)이고, 구성이 줄어들수록 배율도 낮아져요. 관로만 있는 경우엔 관경 1,500mm 기준으로 배율이 한 번 더 갈려요.",
+                choices: [
+                    { label: "정수·관로·고도처리(+배수시설)", value: "정수·관로·고도처리·(배수시설)" },
+                    { label: "정수·관로(+배수시설)", value: "정수·관로·(배수시설)" },
+                    { label: "정수·고도처리(+배수시설)", value: "정수·고도처리·(배수시설)" },
+                    { label: "정수(+배수시설)만", value: "정수·(배수시설)" },
+                    { label: "관로(+배수시설), 관경 1,500mm 초과", value: "관로·(배수시설)_1500mm초과" },
+                    { label: "관로(+배수시설), 관경 1,500mm 이하", value: "관로·(배수시설)_1500mm이하" },
+                    { label: "고도처리(+배수시설)만", value: "고도처리·(배수시설)" },
+                ],
+            },
+            {
+                id: "과업기간일수", type: "number",
+                ask: "과업 수행 기간은 며칠인가요?",
+                hint: "착수일로부터 며칠 안에 끝내야 하는지를 과업지시서 예정공정표에 넣어드릴게요.",
+                placeholder: "예: 240",
+            },
+        ];
+
         const SERVICES = {
             environment: {
                 label: "소규모 환경영향평가",
@@ -917,6 +1050,30 @@
                 }),
                 fileSuffix: "설계의안전성검토",
                 supportsExtraRequirements: false, // 과업지시서 추가조항 삽입 기능은 이 바구니엔 아직 없음
+            },
+            waterworks: {
+                label: "상수도(타당성조사·기본설계·실시설계·기본및실시설계)",
+                questions: WATERWORKS_QUESTIONS,
+                calcFn: calculateWaterworksFee,
+                genFn: generateWaterworksDocuments,
+                buildCalcInput: (a) => ({
+                    단계: a.단계,
+                    취수용량: a.취수용량 || 0, 정수용량: a.정수용량 || 0, 고도처리용량: a.고도처리용량 || 0,
+                    가압장용량: a.가압장용량 || 0, 배수지용량: a.배수지용량 || 0,
+                    관로연장: a.관로연장, 터널연장: a.터널연장 || 0,
+                    공사성격: a.공사성격, 지역특성: a.지역특성, 관경: a.관경, 수종: a.수종, 공사종류: a.공사종류,
+                }),
+                buildGenInput: (a) => ({
+                    용역명: a.용역명, 발주기관명: a.발주기관명, 과업대상지: a.과업대상지, 과업기간일수: a.과업기간일수,
+                    단계: a.단계,
+                    취수용량: a.취수용량 || 0, 정수용량: a.정수용량 || 0, 고도처리용량: a.고도처리용량 || 0,
+                    가압장용량: a.가압장용량 || 0, 배수지용량: a.배수지용량 || 0,
+                    관로연장: a.관로연장, 터널연장: a.터널연장 || 0,
+                    공사성격: a.공사성격, 지역특성: a.지역특성, 관경: a.관경, 수종: a.수종, 공사종류: a.공사종류,
+                }),
+                fileSuffix: "상수도",
+                supportsExtraRequirements: false, // 과업지시서 추가조항 삽입(anchor) 기능은 이 바구니엔 아직 없음
+                useSidePanel: true, // 조건부 질문(가압장)+시설용량 0 입력 케이스가 있어 도로실시와 동일하게 사용
             },
         };
 
