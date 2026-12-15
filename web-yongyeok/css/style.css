@@ -464,6 +464,11 @@ a { color: inherit; }
 .bubble-doc-choice { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
 .bubble-doc-choice .btn { padding: 7px 14px; font-size: 13px; }
 
+/* 품목 목록 폴백 화면 — 분야별로 묶은 그룹 라벨 */
+.catalog-group { margin-top: 12px; }
+.catalog-group:first-child { margin-top: 10px; }
+.catalog-group-label { font-size: 12px; font-weight: 700; color: var(--ink-muted); margin-bottom: 5px; }
+
 .chat-composer {
   background: var(--surface);
   padding: 16px 28px;
@@ -884,6 +889,7 @@ textarea.input { min-height: 120px; resize: vertical; font-family: inherit; }
   display: inline-flex; width: 16px; height: 16px; border-radius: 50%;
   background: var(--success); color: #fff; font-size: 10px; align-items: center; justify-content: center; flex-shrink: 0;
 }
+.q-hint { font-size: 12px; line-height: 1.5; color: var(--ink-muted); margin: -4px 0 9px; }
 
 .choice-row { display: flex; flex-wrap: wrap; gap: 7px; }
 .choice-chip {

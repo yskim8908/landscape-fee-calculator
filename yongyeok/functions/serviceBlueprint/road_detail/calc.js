@@ -18,6 +18,15 @@ async function fetchCriteriaRows(db) {
   return snap.docs.map((d) => d.data());
 }
 
+// "교량이나 터널이 없는 경우에는 기준인원수에서 다음 기준인원수를 감하여야 한다" 차감표 —
+// 2026-12-06 최초 구현 때는 누락했다가, 도로군 나머지 4단계(2026-12-11)를 만들면서 그 단계들
+// 원문에도 전부 있는 걸 보고 이 표가 실시설계 품셈에도 있다는 걸 재확인해 뒤늦게 추가함
+// (serviceBlueprint/road/calc.js와 동일한 해석 — 곱하기 "전" 기준인원수에서 뺀다).
+async function fetchReductionRows(db) {
+  const snap = await db.collection("pumsem_road_detail_reduction").get();
+  return snap.docs.map((d) => d.data());
+}
+
 async function fetchWageByGrade(db) {
   const snap = await db.collection("pumsem_wage_rates").get();
   const byGrade = {};
@@ -143,13 +152,30 @@ function resolveEnvironmentFactor(code, phase, input) {
 // BIM 적용 시 grades_bim 사용) 배열을 돌려준다. 다른 바구니의 computeCriteriaResult와
 // 역할은 같되, criteriaRows 한 줄이 "교량(개소)"/"교량(연장)"처럼 이미 분리돼 있어서
 // 항목 단위로 환산계수 코드가 다를 수 있다는 점만 다르다.
-function computeCriteriaResult(criteriaRows, input) {
+function computeCriteriaResult(criteriaRows, input, reductionRows = []) {
   const corr = computeCorrectionFactors(input);
   const 교량있음 = !!(input.교량연장 || input.교량개소);
   const 터널있음 = !!(input.터널연장 || input.터널개소);
 
+  const reductionByLabel = {};
+  reductionRows.forEach((r) => { reductionByLabel[r.업무구분] = r; });
+
   return criteriaRows.map((row) => {
-    const baseGrades = input.BIM적용 && row.grades_bim ? row.grades_bim : row.grades;
+    const rawGrades = input.BIM적용 && row.grades_bim ? row.grades_bim : row.grades;
+
+    // 차감표 적용 — "기준인원수에서 다음 기준인원수를 감하여야 한다"를 곱셈 "전" 기준인원수에서
+    // 빼는 것으로 해석(road/calc.js와 동일한 해석, 발주기관 질의 전까지 유지).
+    const reduction = reductionByLabel[row.업무구분];
+    const baseGrades = {};
+    GRADES.forEach((g) => {
+      let base = Number(rawGrades[g]) || 0;
+      if (reduction) {
+        if (!교량있음 && reduction.교량없을때 && reduction.교량없을때[g]) base = Math.max(0, round2(base - reduction.교량없을때[g]));
+        if (!터널있음 && reduction.터널없을때 && reduction.터널없을때[g]) base = Math.max(0, round2(base - reduction.터널없을때[g]));
+      }
+      baseGrades[g] = base;
+    });
+
     const code = row.환산계수;
 
     // "⑦⑧"처럼 복합 코드(구조및수리계산서 — 교량·터널·지하차도 전부에 걸림)는 단순화해서

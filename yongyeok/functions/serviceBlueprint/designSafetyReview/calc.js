@@ -33,6 +33,7 @@ async function fetchCriteriaRows(db, variant) {
       grades: data.grades || {},
       환산계수: Number(data.환산계수) || 0,
       보정시설물유형: !!data.보정시설물유형,
+      정의: data.정의 || "",
     };
   });
 }

@@ -8,10 +8,11 @@ const path = require("path");
 const environmentCalc = require("./serviceBlueprint/environment/calc.js");
 const trafficCalc = require("./serviceBlueprint/traffic/calc.js");
 const pipeCleaningCalc = require("./serviceBlueprint/pipecleaning/calc.js");
-const roadDetailCalc = require("./serviceBlueprint/road_detail/calc.js");
 const postEiaCalc = require("./serviceBlueprint/postEnvironmentalMonitoring/calc.js");
 const dfsCalc = require("./serviceBlueprint/designSafetyReview/calc.js");
 const waterworksCalc = require("./serviceBlueprint/waterworks/calc.js");
+const roadCalc = require("./serviceBlueprint/road/calc.js");
+const landscapeCalc = require("./serviceBlueprint/landscape/calc.js");
 // 서식 라이브러리는 exceljs를 직접 require하지 않아(빌더 함수들이 워크북이 아니라
 // 이미 만들어진 워크시트만 건드린다) 배포 시 "소스코드 분석" 단계에 영향이 없다 — 최상단에서
 // 바로 불러와도 안전하다(exceljs 자체의 지연 로딩은 build*Excel 함수 안에서 그대로 유지).
@@ -101,7 +102,7 @@ exports.draftAdditionalDirectiveClauses = onCall(
       : "품셈 기준 항목은 별도로 이미 들어가 있음.";
 
     const completion = await openai.chat.completions.create({
-      model: "gpt-4o-mini",
+      model: "claude-haiku-5-5",
       response_format: { type: "json_object" },
       messages: [
         {
@@ -139,7 +140,7 @@ exports.draftAdditionalDirectiveClauses = onCall(
 // "이게 뭔데?" 식으로 되물을 때, 지금 화면에 뜬 질문 맥락을 참고자료로 주고 AI가 쉬운 말로
 // 설명해준다. 숫자·금액 산정에는 전혀 관여하지 않는 순수 설명 기능이라(§ 산정 로직은 AI 없이
 // 결정적으로만 계산한다는 원칙과 무관), 사용자가 "AI 일반 지식으로 자유롭게 설명"해도 된다고
-// 확인함(2026-12-04) — draftAdditionalDirectiveClauses와 같은 모델(gpt-4o-mini)을 그대로 재사용.
+// 확인함(2026-12-04) — draftAdditionalDirectiveClauses와 같은 모델(claude-haiku-5-5)을 그대로 재사용.
 exports.explainTerm = onCall(
   { secrets: [ONEPORT_API_KEY], memory: "256MiB", timeoutSeconds: 30 },
   async (request) => {
@@ -160,7 +161,7 @@ exports.explainTerm = onCall(
     const openai = new OpenAI({ apiKey: ONEPORT_API_KEY.value(), baseURL: ONEPORT_BASE_URL });
 
     const completion = await openai.chat.completions.create({
-      model: "gpt-4o-mini",
+      model: "claude-haiku-5-5",
       messages: [
         {
           role: "system",
@@ -378,7 +379,7 @@ exports.classifyServiceRequest = onCall(
       .join("\n");
 
     const completion = await openai.chat.completions.create({
-      model: "gpt-4o-mini",
+      model: "claude-haiku-5-5",
       response_format: { type: "json_object" },
       messages: [
         {
@@ -1532,329 +1533,14 @@ exports.generatePipeCleaningDocuments = onCall({ memory: "512MiB", timeoutSecond
   };
 });
 
-// ── 도로(실시설계) 대행비 산정 ────────────────────────────────────────────────
-// 「건설엔지니어링 대가 등에 관한 기준」[별표1] 1-3실시설계. 기존 바구니와 달리 ① 환산계수가
-// 항목마다 ①~⑧ 중 하나(공식이 전부 다름) ② 교량·터널은 "개소"와 "연장" 두 criteria 줄로
-// 나뉘어 있다는 점이 다르다 — 계산 자체는 road_detail/calc.js가 전담하고, 여기서는 입력
-// 검증과 엑셀/과업지시서 조립만 담당한다(§트랙B 1차, 2026-12-06).
-function assertRoadDetailInput(data) {
-  const d = data || {};
-  const 노선연장 = Number(d.노선연장);
-  if (!Number.isFinite(노선연장) || 노선연장 <= 0) {
-    throw new HttpsError("invalid-argument", "노선연장(km)을 올바르게 입력해주세요.");
-  }
-  const { 도로등급, 공사성격, 지역특성, 차로수 } = roadDetailCalc.CORR_VALUES;
-  if (!(d.도로등급 in 도로등급)) {
-    throw new HttpsError("invalid-argument", `도로등급을 올바르게 선택해주세요. (${Object.keys(도로등급).join("/")})`);
-  }
-  if (!(d.공사성격 in 공사성격)) {
-    throw new HttpsError("invalid-argument", `공사성격을 올바르게 선택해주세요. (${Object.keys(공사성격).join("/")})`);
-  }
-  if (!(d.지역특성 in 지역특성)) {
-    throw new HttpsError("invalid-argument", `지역특성을 올바르게 선택해주세요. (${Object.keys(지역특성).join("/")})`);
-  }
-  if (!(d.차로수 in 차로수)) {
-    throw new HttpsError("invalid-argument", `차로수를 올바르게 선택해주세요. (${Object.keys(차로수).join("/")})`);
-  }
-  // 교량·터널 구간 입력 — 경간장/방재등급별 숫자(없으면 전부 0, "해당 구조물 없음"으로 처리).
-  const num = (v) => Math.max(0, Number(v) || 0);
-  const 교량있음 = !!d.교량있음;
-  const 터널있음 = !!d.터널있음;
-  return {
-    노선연장,
-    도로등급: d.도로등급,
-    공사성격: d.공사성격,
-    지역특성: d.지역특성,
-    차로수: d.차로수,
-    BIM적용: !!d.BIM적용,
-    교량연장: 교량있음 ? { A50: num(d.교량연장?.A50), B20to50: num(d.교량연장?.B20to50), C20under: num(d.교량연장?.C20under) } : null,
-    교량개소: 교량있음 ? { D50: num(d.교량개소?.D50), E20to50: num(d.교량개소?.E20to50), F20under: num(d.교량개소?.F20under) } : null,
-    터널연장: 터널있음 ? { G1: num(d.터널연장?.G1), H2: num(d.터널연장?.H2), I3: num(d.터널연장?.I3) } : null,
-    터널개소: 터널있음 ? { J1: num(d.터널개소?.J1), K2: num(d.터널개소?.K2), L3: num(d.터널개소?.L3) } : null,
-    연약지반연장: num(d.연약지반연장),
-    지하차도포함: !!d.지하차도포함,
-    rates: d.rates ? d.rates : {},
-  };
-}
-
-async function runRoadDetailCalculation(input) {
-  const db = admin.firestore();
-  const [criteriaRows, wageByGrade] = await Promise.all([
-    roadDetailCalc.fetchCriteriaRows(db),
-    roadDetailCalc.fetchWageByGrade(db),
-  ]);
-  const criteriaResult = roadDetailCalc.computeCriteriaResult(criteriaRows, input);
-  const labor = roadDetailCalc.computeLaborCost(criteriaResult, wageByGrade);
-  const statement = environmentCalc.computeStatement(labor.직접인건비, input.rates);
-  return { criteriaRows, wageByGrade, criteriaResult, labor, statement };
-}
-
-// 미리보기 — 금액 계산만 돌려준다(파일 생성 없음, AI 호출 없음이라 포인트 과금도 없음).
-exports.calculateRoadDetailFee = onCall({ memory: "256MiB", timeoutSeconds: 30 }, async (request) => {
-  const uid = request.auth && request.auth.uid;
-  if (!uid) throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
-
-  const input = assertRoadDetailInput(request.data);
-  const { criteriaResult, labor, statement } = await runRoadDetailCalculation(input);
-
-  const technicalRows = labor.rows
-    .filter((r) => r.계 > 0)
-    .map((r) => ({ phase: r.phase, 업무구분: r.업무구분, 세부항목: r.세부항목, 단위: r.단위, grades: r.grades, 기간: r.기간, 계: r.계 }));
-
-  return { technicalRows, 직접인건비: labor.직접인건비, statement };
-});
-
-const ROAD_SECTOR_COL = 5; // 노임단가표 "건설" 열(VLOOKUP 열번호) — roadDetailCalc.WAGE_FIELD와 일치
+// 도로(실시설계) 전용 바구니였던 road_detail 모듈은 2026-12-13에 road(아래 §도로 섹션)의
+// variant "detail"로 병합됐다 — 계산 로직·입력검증·엑셀/과업지시서 조립이 전부 아래 road 섹션의
+// assertRoadInput/runRoadCalculation/buildRoadExcel/buildRoadDirective로 통합됐으므로, 여기엔
+// 그 섹션에서도 재사용하는 공용 상수만 남겨둔다.
+const ROAD_SECTOR_COL = 5; // 노임단가표 "건설" 열(VLOOKUP 열번호) — roadCalc.WAGE_FIELD와 일치
 const ROAD_FACTOR_SHEET = "6.보정계수·환산계수 산출";
 const ROAD_INSURANCE_SHEET = "9.엔지니어링공제비";
 
-async function buildRoadDetailExcel({
-  용역명,
-  발주기관명,
-  과업대상지,
-  노선연장표시,
-  과업기간표시,
-  input,
-  criteriaRows,
-  wageByGrade,
-  criteriaResult,
-  labor,
-  statement,
-}) {
-  const ExcelJS = require("exceljs");
-
-  // criteriaResult가 이미 항목별 적용배율·최종인원수를 계산해서 들고 있으므로(roadDetailCalc의
-  // 설계 — 다른 바구니처럼 index.js에서 공식을 다시 계산하지 않는다), 그대로 가져다 쓴다.
-  const factorRows = criteriaRows.map((row, i) => {
-    const label = row.세부항목 ? `${row.업무구분} - ${row.세부항목}` : row.업무구분;
-    const entry = {
-      업무구분: label,
-      적용배율: criteriaResult[i].적용배율,
-      비고: criteriaResult[i].비고 || `환산계수 ${row.환산계수 || "없음"}`,
-    };
-    roadDetailCalc.GRADES.forEach((g) => {
-      entry[`기준_${g}`] = row.grades[g] || "";
-      entry[`최종_${g}`] = criteriaResult[i].grades[g] || "";
-    });
-    return entry;
-  });
-
-  const 사업조건 = [
-    { 항목: "노선연장", 값: 노선연장표시 },
-    { 항목: "도로등급", 값: input.도로등급 },
-    { 항목: "공사성격", 값: input.공사성격 },
-    { 항목: "지역특성", 값: input.지역특성 },
-    { 항목: "차로수", 값: input.차로수 },
-    { 항목: "BIM설계", 값: input.BIM적용 ? "적용" : "미적용" },
-    { 항목: "교량", 값: input.교량연장 ? "있음" : "없음" },
-    { 항목: "터널", 값: input.터널연장 ? "있음" : "없음" },
-    { 항목: "연약지반연장", 값: input.연약지반연장 ? `${input.연약지반연장}km` : "없음" },
-  ];
-  const corr = roadDetailCalc.computeCorrectionFactors(input);
-  const 적용계수 = [
-    { 항목: "보정계수(도로등급)", 값: corr.도로등급, 설명: input.도로등급 },
-    { 항목: "보정계수(공사성격)", 값: corr.공사성격, 설명: input.공사성격 },
-    { 항목: "보정계수(지역특성)", 값: corr.지역특성, 설명: input.지역특성 },
-    { 항목: "보정계수(차로수)", 값: corr.차로수, 설명: input.차로수 },
-  ];
-  const 과업별시작행 = excelLib.factorSheetTaskStartRow(사업조건.length, 적용계수.length);
-
-  const laborItems = criteriaRows.map((row, i) => ({
-    업무구분: row.세부항목 ? `${row.업무구분} - ${row.세부항목}` : row.업무구분,
-    단위: row.단위,
-    기간: labor.rows[i].기간 || 1,
-    counts: row.grades,
-    적용배율: excelLib.formulaCell(`'${ROAD_FACTOR_SHEET}'!B${과업별시작행 + i}`, factorRows[i].적용배율),
-  }));
-  const { rows: roadLaborRows, 직접인건비 } = excelLib.buildLaborRows(laborItems, roadDetailCalc.GRADES, wageByGrade, ROAD_SECTOR_COL);
-  const roadMoneyCol = excelLib.gradeColLetter(roadDetailCalc.GRADES.length + 3);
-  const laborRange = `${roadMoneyCol}3:${roadMoneyCol}${2 + laborItems.length}`;
-
-  const { rates } = statement;
-  const byType = Object.fromEntries(statement.rows.map((r) => [r.공종, r.금액]));
-  const 직접경비 = rates.직접경비;
-  const 제경비 = byType["제경비"];
-  const 기술료 = byType["기술료"];
-  const 소계 = 직접인건비 + 직접경비 + 제경비 + 기술료;
-  const 손해공제비기본값 = byType["손해공제비"];
-  const 합계 = 소계 + 손해공제비기본값;
-  const 부가세 = byType["부가가치세"];
-  const 총용역비 = statement.도급예정액;
-
-  const today = new Date();
-  const 연도 = `${today.getFullYear()}년`;
-  const 작성연월 = `${today.getFullYear()}년 ${today.getMonth() + 1}월`;
-
-  const wb = new ExcelJS.Workbook();
-
-  excelLib.buildCoverPageSheet(wb.addWorksheet("1.설계표지"), { 연도, 용역명, 발주기관명 });
-
-  excelLib.buildSummarySheet(wb.addWorksheet("2.갑지"), {
-    용역명,
-    작성연월,
-    사업위치: 과업대상지,
-    사업개요: [`노선연장 : ${노선연장표시}`, `도로등급 : ${input.도로등급}`, `차로수 : ${input.차로수}`],
-    사업기간: 과업기간표시,
-    총용역비: excelLib.formulaCell("'3.총괄'!I12", 총용역비),
-    순용역비: excelLib.formulaCell("'3.총괄'!I10", 합계),
-    부가가치세: excelLib.formulaCell("'3.총괄'!I11", 부가세),
-    발주기관명,
-  });
-
-  excelLib.buildOverallSheet(wb.addWorksheet("3.총괄"), {
-    rows: [
-      { label: "1. 직접인건비", 노무비: excelLib.formulaCell(`SUM('5.투입인원수 산정'!${laborRange})`, 직접인건비), 합계금액: excelLib.formulaCell("E3", 직접인건비) },
-      { label: "2. 직접경비", 경비금액: excelLib.formulaCell("'7.경비'!F6", 직접경비), 합계금액: excelLib.formulaCell("G4", 직접경비) },
-      { label: "3. 제경비", 합계금액: excelLib.formulaCell("I3*110/100", 제경비), 비고: `직접인건비×${rates.제경비율}%` },
-      { label: "4. 기술료", 합계금액: excelLib.formulaCell("(I3+I5)*20/100", 기술료), 비고: `(직접인건비+제경비)×${rates.기술료율}%` },
-      { label: "소   계", 합계금액: excelLib.formulaCell("SUM(I3:I6)", 소계), bold: true },
-      { label: "5. 손해배상공제료", 합계금액: excelLib.formulaCell(`'${ROAD_INSURANCE_SHEET}'!B5`, 손해공제비기본값), 비고: "엔지니어링공제조합 견적 반영" },
-      { label: "6. 절   사", 합계금액: 0, 비고: "미적용(정책 미정)" },
-      { label: "합   계", 합계금액: excelLib.formulaCell("SUM(I7:I9)", 합계), bold: true },
-      { label: "7. 부가가치세", 합계금액: excelLib.formulaCell("I10*10/100", 부가세), 비고: `합계×${rates.부가세율}%` },
-      { label: "총 용 역 비", 합계금액: excelLib.formulaCell("I10+I11", 총용역비), bold: true },
-    ],
-  });
-
-  const unitPriceItemDefs = criteriaResult.map((row, i) => ({
-    품목명: row.세부항목 ? `${row.업무구분} ${row.세부항목}` : row.업무구분,
-    기간: labor.rows[i].기간 || 1,
-    등급별: roadDetailCalc.GRADES.filter((g) => row.grades[g] > 0).map((g) => ({ 등급: g, 인원: row.grades[g] })),
-  }));
-  excelLib.buildUnitPriceListSheet(wb.addWorksheet("4.일위대가"), {
-    items: excelLib.buildUnitPriceItems(unitPriceItemDefs, wageByGrade, ROAD_SECTOR_COL),
-  });
-
-  const laborSheet = wb.addWorksheet("5.투입인원수 산정");
-  excelLib.buildLaborEstimateSheet(laborSheet, { GRADES: roadDetailCalc.GRADES, rows: roadLaborRows });
-  excelLib.embedReferenceImages(wb, laborSheet, {
-    buffers: readCriteriaImages("road_detail", "투입인원수_산정기준"),
-    startCol: nextFreeCol(laborSheet), row: 0, width: 420, height: 594,
-  });
-
-  const factorSheet = wb.addWorksheet(ROAD_FACTOR_SHEET);
-  const factorSheetResult = excelLib.buildFactorSheet(factorSheet, {
-    사업조건,
-    적용계수,
-    과업별적용: {
-      columns: [
-        { key: "업무구분", type: "name", header: "업 무 구 분" },
-        { key: "적용배율", type: "qty", header: "적용배율" },
-        { key: "비고", type: "note", header: "비 고" },
-        ...roadDetailCalc.GRADES.map((g) => ({ key: `기준_${g}`, type: "qty", header: `${g}\n(기준)` })),
-        ...roadDetailCalc.GRADES.map((g) => ({ key: `최종_${g}`, type: "qty", header: `${g}\n(최종)` })),
-      ],
-      rows: factorRows,
-    },
-  });
-  if (factorSheetResult.과업별시작행 !== 과업별시작행) {
-    throw new Error(`"5.투입인원수 산정"이 참조한 행(${과업별시작행})과 실제 "${ROAD_FACTOR_SHEET}" 레이아웃이 어긋났다.`);
-  }
-  excelLib.embedReferenceImages(wb, factorSheet, {
-    buffers: readCriteriaImages("road_detail", "환산계수_보정계수"),
-    startCol: nextFreeCol(factorSheet), row: 0, width: 420, height: 594,
-  });
-
-  excelLib.buildListSheet(wb.addWorksheet("7.경비"), {
-    title: "단   가   산   출   서",
-    columns: [
-      { key: "항목", type: "name", header: "항 목" },
-      { key: "산출내역", type: "spec", header: "산 출 내 역", width: 32 },
-      { key: "수량", type: "qty", header: "수 량" },
-      { key: "단위", type: "unit", header: "단 위" },
-      { key: "단가", type: "amount", header: "단 가" },
-      { key: "금액", type: "amount", header: "금 액" },
-    ],
-    rows: buildDirectExpenseRows(직접경비, ["제출도서 인쇄비", "홍보비", "현장조사 경비"]),
-    totalColumns: ["금액"],
-  });
-
-  const wageTable = await environmentCalc.fetchWageTableRows(admin.firestore());
-  const wageSheet = wb.addWorksheet("8.노임단가");
-  excelLib.buildListSheet(wageSheet, {
-    title: "노   임   단   가",
-    columns: [
-      { key: "직종명", type: "name", header: "직 종 명", width: 14 },
-      ...["기계설비", "전기", "정보통신", "건설", "환경", "원자력", "기타"].map((f) => ({ key: f, type: "amount", header: f, width: 12 })),
-    ],
-    rows: wageTable,
-    totalColumns: [],
-  });
-  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 10, row: 0, width: 480, height: 679 });
-
-  excelLib.buildEngineeringInsuranceSheet(wb.addWorksheet(ROAD_INSURANCE_SHEET), { 견적액: 손해공제비기본값 });
-
-  wb.eachSheet((ws) => excelLib.applyCleanPrintFrame(ws));
-
-  return Buffer.from(await wb.xlsx.writeBuffer());
-}
-
-async function buildRoadDetailDirective({ 용역명, 발주기관명, 과업대상지, 노선연장표시, 과업기간표시, input }) {
-  const templatePath = path.join(__dirname, "serviceBlueprint", "road_detail", "templates", "directive.hwpx");
-  const zip = await JSZip.loadAsync(fs.readFileSync(templatePath));
-  const sectionNames = Object.keys(zip.files).filter((n) => /^Contents\/section\d+\.xml$/i.test(n));
-
-  const today = new Date().toISOString().slice(0, 10);
-  const valueByToken = {
-    "용역명": 용역명,
-    "날짜": today,
-    "발주기관명": 발주기관명,
-    "과업대상지": 과업대상지,
-    "노선연장": 노선연장표시,
-    "도로등급": input.도로등급,
-    "차로수": input.차로수,
-    "과업기간": 과업기간표시,
-    "성과품부수": "10",
-  };
-
-  for (const name of sectionNames) {
-    let xml = await zip.file(name).async("string");
-    xml = xml.replace(/\{\{([^}]+)\}\}/g, (m, token) => {
-      const value = valueByToken[token.trim()];
-      return value != null ? escapeXml(value) : m;
-    });
-    zip.file(name, xml);
-  }
-
-  return zip.generateAsync({ type: "nodebuffer" });
-}
-
-exports.generateRoadDetailDocuments = onCall({ memory: "512MiB", timeoutSeconds: 60 }, async (request) => {
-  const uid = request.auth && request.auth.uid;
-  if (!uid) throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
-
-  const data = request.data || {};
-  const 용역명 = String(data.용역명 || "").trim();
-  const 발주기관명 = String(data.발주기관명 || "").trim();
-  const 과업대상지 = String(data.과업대상지 || "").trim();
-  const 과업기간일수 = Number(data.과업기간일수);
-  if (!용역명 || !발주기관명 || !과업대상지) {
-    throw new HttpsError("invalid-argument", "용역명·발주기관명·과업대상지를 모두 입력해주세요.");
-  }
-  if (!Number.isFinite(과업기간일수) || 과업기간일수 <= 0) {
-    throw new HttpsError("invalid-argument", "과업기간(일수)을 올바르게 입력해주세요.");
-  }
-
-  const input = assertRoadDetailInput(data);
-  const { criteriaRows, wageByGrade, criteriaResult, labor, statement } = await runRoadDetailCalculation(input);
-  await consumeGeneration(uid);
-
-  const 노선연장표시 = roadDetailCalc.formatLength(input.노선연장);
-  const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
-
-  const [xlsxBuf, hwpxBuf] = await Promise.all([
-    buildRoadDetailExcel({ 용역명, 발주기관명, 과업대상지, 노선연장표시, 과업기간표시, input, criteriaRows, wageByGrade, criteriaResult, labor, statement }),
-    buildRoadDetailDirective({ 용역명, 발주기관명, 과업대상지, 노선연장표시, 과업기간표시, input }),
-  ]);
-
-  return {
-    fileBaseName: 용역명,
-    도급예정액: statement.도급예정액,
-    statement,
-    xlsxBase64: xlsxBuf.toString("base64"),
-    hwpxBase64: hwpxBuf.toString("base64"),
-  };
-});
 
 // ── 용역청사진: 사후환경영향조사 대행비 산정(§21, 2026-12-08) ──────────────────
 // 면사업/선사업 × 공사중/운영중 4변형(variant)을 전부 postEiaCalc.js 하나가 처리한다(§22 설계
@@ -2796,6 +2482,685 @@ exports.generateWaterworksDocuments = onCall({ memory: "512MiB", timeoutSeconds:
   };
 });
 
+// ── 도로(타당성조사/기본설계/실시설계/타당성조사및기본설계/기본설계및실시설계) — 「건설엔지니어링
+// 대가 등에 관한 기준」[별표1] 도로분야 1-1~1-5. "1-3 실시설계"는 원래 별도 바구니(road_detail)로
+// 돌아가다가 2026-12-13에 variant "detail"로 이 섹션에 병합됐다(serviceBlueprint/road/calc.js의
+// 파일 상단 주석 참고). 2026-12-11 배경조사 4건(각 단계 criteria+공식+차감표 추출·이미지
+// 교차검증)을 바탕으로 serviceBlueprint/road/calc.js에 구현.
+const ROAD_STAGE_LABELS = {
+  feasibility: "타당성조사",
+  basic: "기본설계",
+  detail: "실시설계",
+  feasibility_basic: "타당성조사및기본설계",
+  basic_detail: "기본설계및실시설계",
+};
+function roadVariant(단계) {
+  return Object.keys(ROAD_STAGE_LABELS).find((k) => ROAD_STAGE_LABELS[k] === 단계);
+}
+// 차로수는 feasibility(타당성조사)의 보정계수에는 없지만 과업지시서 "과업개요"에는 표시되므로
+// (해당 표에 차로수 열이 없다고 해서 질문 자체를 빼면 안 됨) 모든 variant에서 공통으로 받는다.
+const ROAD_LANE_OPTIONS = ["2차로", "4차로", "6차로", "8차로이상"];
+
+function assertRoadInput(data) {
+  const d = data || {};
+  const variant = roadVariant(d.단계);
+  if (!variant) {
+    throw new HttpsError("invalid-argument", `단계를 올바르게 선택해주세요. (${Object.values(ROAD_STAGE_LABELS).join("/")})`);
+  }
+  const num = (v) => Math.max(0, Number(v) || 0);
+
+  const 노선연장 = Number(d.노선연장);
+  if (!Number.isFinite(노선연장) || 노선연장 <= 0) {
+    throw new HttpsError("invalid-argument", "노선연장(km)을 올바르게 입력해주세요.");
+  }
+
+  const corr = roadCalc.CORR_VALUES[variant];
+  if (!(d.도로등급 in corr.도로등급)) {
+    throw new HttpsError("invalid-argument", `도로등급을 올바르게 선택해주세요. (${Object.keys(corr.도로등급).join("/")})`);
+  }
+  if (!(d.공사성격 in corr.공사성격)) {
+    throw new HttpsError("invalid-argument", `공사성격을 올바르게 선택해주세요. (${Object.keys(corr.공사성격).join("/")})`);
+  }
+  if (!(d.지역특성 in corr.지역특성)) {
+    throw new HttpsError("invalid-argument", `지역특성을 올바르게 선택해주세요. (${Object.keys(corr.지역특성).join("/")})`);
+  }
+  if (!ROAD_LANE_OPTIONS.includes(d.차로수)) {
+    throw new HttpsError("invalid-argument", `차로수를 올바르게 선택해주세요. (${ROAD_LANE_OPTIONS.join("/")})`);
+  }
+
+  const input = {
+    variant,
+    단계: d.단계,
+    노선연장,
+    도로등급: d.도로등급,
+    공사성격: d.공사성격,
+    지역특성: d.지역특성,
+    차로수: d.차로수,
+    rates: d.rates ? d.rates : {},
+  };
+
+  if (variant === "feasibility") {
+    // 이 표는 경간장·방재등급 구분 없이 개소 수 하나만 받는 단일식이다(formulas.md §환산계수).
+    input.교량개소 = num(d.교량개소);
+    input.터널개소 = num(d.터널개소);
+  } else {
+    const 교량있음 = !!d.교량있음;
+    const 터널있음 = !!d.터널있음;
+    input.BIM적용 = !!d.BIM적용;
+    input.교량연장 = 교량있음 ? { A50: num(d.교량연장?.A50), B20to50: num(d.교량연장?.B20to50), C20under: num(d.교량연장?.C20under) } : null;
+    input.교량개소 = 교량있음 ? { D50: num(d.교량개소?.D50), E20to50: num(d.교량개소?.E20to50), F20under: num(d.교량개소?.F20under) } : null;
+    input.터널연장 = 터널있음 ? { G1: num(d.터널연장?.G1), H2: num(d.터널연장?.H2), I3: num(d.터널연장?.I3) } : null;
+    input.터널개소 = 터널있음 ? { J1: num(d.터널개소?.J1), K2: num(d.터널개소?.K2), L3: num(d.터널개소?.L3) } : null;
+    input.도로연장 = d.도로연장 != null && d.도로연장 !== "" ? num(d.도로연장) : 노선연장;
+    // 연약지반연장/지하차도포함은 "기본설계및실시설계"(basic_detail)와 "실시설계"(detail) 표에만
+    // 있는 항목이다(병합 전 road_detail도 이 둘을 항상 받고 있었음).
+    if (variant === "basic_detail" || variant === "detail") {
+      input.연약지반연장 = num(d.연약지반연장);
+      input.지하차도포함 = !!d.지하차도포함;
+    }
+  }
+  return input;
+}
+
+async function runRoadCalculation(input) {
+  const db = admin.firestore();
+  const [criteriaRows, reductionRows, wageByGrade] = await Promise.all([
+    roadCalc.fetchCriteriaRows(db, input.variant),
+    roadCalc.fetchReductionRows(db, input.variant),
+    roadCalc.fetchWageByGrade(db),
+  ]);
+  const criteriaResult = roadCalc.computeCriteriaResult(input.variant, criteriaRows, input, reductionRows);
+  const labor = roadCalc.computeLaborCost(criteriaResult, wageByGrade);
+  const statement = environmentCalc.computeStatement(labor.직접인건비, input.rates);
+  return { criteriaRows, reductionRows, wageByGrade, criteriaResult, labor, statement };
+}
+
+// 1회성 관리자 시딩 함수(seedRoadCriteria)는 Firestore 업로드 완료 후 제거함(road_detail·waterworks
+// 때와 동일한 관례) — pumsem_road_criteria_{feasibility,basic,feasibility_basic,basic_detail}와
+// pumsem_road_reduction_{...} 8개 컬렉션 업로드 완료(2026-12-11, {"feasibility":{"criteria":23,
+// "reduction":6},"basic":{49,17},"feasibility_basic":{47,17},"basic_detail":{64,21}}).
+
+// 미리보기 — 금액 계산만 돌려준다(파일 생성 없음, AI 호출 없음이라 포인트 과금도 없음).
+exports.calculateRoadFee = onCall({ memory: "256MiB", timeoutSeconds: 30 }, async (request) => {
+  const uid = request.auth && request.auth.uid;
+  if (!uid) throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
+
+  const input = assertRoadInput(request.data);
+  const { criteriaResult, labor, statement } = await runRoadCalculation(input);
+
+  const technicalRows = labor.rows
+    .filter((r) => r.계 > 0)
+    .map((r) => ({ phase: r.phase, 업무구분: r.업무구분, 세부항목: r.세부항목, 단위: r.단위, grades: r.grades, 기간: r.기간, 계: r.계 }));
+
+  return { technicalRows, 직접인건비: labor.직접인건비, statement };
+});
+
+// ROAD_SECTOR_COL/ROAD_FACTOR_SHEET/ROAD_INSURANCE_SHEET는 이 파일 앞쪽(§도로 공용 상수)에서
+// 이미 선언됨 — 노임단가 "건설" 열, 시트명 전부 variant 구분 없이 동일하게 재사용.
+
+async function buildRoadExcel({
+  용역명, 발주기관명, 과업대상지, 노선연장표시, 과업기간표시,
+  input, criteriaRows, wageByGrade, criteriaResult, labor, statement,
+}) {
+  const ExcelJS = require("exceljs");
+
+  const factorRows = criteriaRows.map((row, i) => {
+    const label = row.세부항목 ? `${row.업무구분} - ${row.세부항목}` : row.업무구분;
+    const entry = {
+      업무구분: `[${row.phase}] ${label}`,
+      적용배율: criteriaResult[i].적용배율,
+      비고: criteriaResult[i].비고 || `환산계수 ${row.환산계수 || "없음"}`,
+    };
+    roadCalc.GRADES.forEach((g) => {
+      entry[`기준_${g}`] = row.grades[g] || "";
+      entry[`최종_${g}`] = criteriaResult[i].grades[g] || "";
+    });
+    return entry;
+  });
+
+  const 사업조건 = [
+    { 항목: "단계", 값: ROAD_STAGE_LABELS[input.variant] },
+    { 항목: "노선연장", 값: 노선연장표시 },
+    { 항목: "도로등급", 값: input.도로등급 },
+    { 항목: "공사성격", 값: input.공사성격 },
+    { 항목: "지역특성", 값: input.지역특성 },
+    { 항목: "차로수", 값: input.차로수 },
+  ];
+  if (input.variant !== "feasibility") {
+    사업조건.push({ 항목: "BIM설계", 값: input.BIM적용 ? "적용" : "미적용" });
+  }
+  사업조건.push(
+    { 항목: "교량", 값: (input.교량연장 || input.교량개소) ? "있음" : "없음" },
+    { 항목: "터널", 값: (input.터널연장 || input.터널개소) ? "있음" : "없음" },
+  );
+  if (input.variant === "basic_detail" || input.variant === "detail") {
+    사업조건.push({ 항목: "연약지반연장", 값: input.연약지반연장 ? roadCalc.formatLength(input.연약지반연장) : "없음" });
+  }
+
+  const corr = roadCalc.computeCorrectionFactors(input.variant, input);
+  const 적용계수 = Object.keys(corr).map((key) => ({ 항목: `보정계수(${key})`, 값: corr[key], 설명: input[key] }));
+  const 과업별시작행 = excelLib.factorSheetTaskStartRow(사업조건.length, 적용계수.length);
+
+  const laborItems = criteriaRows.map((row, i) => ({
+    업무구분: row.세부항목 ? `[${row.phase}] ${row.업무구분} - ${row.세부항목}` : `[${row.phase}] ${row.업무구분}`,
+    단위: row.단위,
+    기간: labor.rows[i].기간 || 1,
+    counts: row.grades,
+    적용배율: excelLib.formulaCell(`'${ROAD_FACTOR_SHEET}'!B${과업별시작행 + i}`, factorRows[i].적용배율),
+  }));
+  const { rows: roadLaborRows, 직접인건비 } = excelLib.buildLaborRows(laborItems, roadCalc.GRADES, wageByGrade, ROAD_SECTOR_COL);
+  const roadMoneyCol = excelLib.gradeColLetter(roadCalc.GRADES.length + 3);
+  const laborRange = `${roadMoneyCol}3:${roadMoneyCol}${2 + laborItems.length}`;
+
+  const { rates } = statement;
+  const byType = Object.fromEntries(statement.rows.map((r) => [r.공종, r.금액]));
+  const 직접경비 = rates.직접경비;
+  const 제경비 = byType["제경비"];
+  const 기술료 = byType["기술료"];
+  const 소계 = 직접인건비 + 직접경비 + 제경비 + 기술료;
+  const 손해공제비기본값 = byType["손해공제비"];
+  const 합계 = 소계 + 손해공제비기본값;
+  const 부가세 = byType["부가가치세"];
+  const 총용역비 = statement.도급예정액;
+
+  const today = new Date();
+  const 연도 = `${today.getFullYear()}년`;
+  const 작성연월 = `${today.getFullYear()}년 ${today.getMonth() + 1}월`;
+
+  const wb = new ExcelJS.Workbook();
+
+  excelLib.buildCoverPageSheet(wb.addWorksheet("1.설계표지"), { 연도, 용역명, 발주기관명 });
+
+  excelLib.buildSummarySheet(wb.addWorksheet("2.갑지"), {
+    용역명,
+    작성연월,
+    사업위치: 과업대상지,
+    사업개요: [`단계 : ${ROAD_STAGE_LABELS[input.variant]}`, `노선연장 : ${노선연장표시}`, `도로등급 : ${input.도로등급}`, `차로수 : ${input.차로수}`],
+    사업기간: 과업기간표시,
+    총용역비: excelLib.formulaCell("'3.총괄'!I12", 총용역비),
+    순용역비: excelLib.formulaCell("'3.총괄'!I10", 합계),
+    부가가치세: excelLib.formulaCell("'3.총괄'!I11", 부가세),
+    발주기관명,
+  });
+
+  excelLib.buildOverallSheet(wb.addWorksheet("3.총괄"), {
+    rows: [
+      { label: "1. 직접인건비", 노무비: excelLib.formulaCell(`SUM('5.투입인원수 산정'!${laborRange})`, 직접인건비), 합계금액: excelLib.formulaCell("E3", 직접인건비) },
+      { label: "2. 직접경비", 경비금액: excelLib.formulaCell("'7.경비'!F6", 직접경비), 합계금액: excelLib.formulaCell("G4", 직접경비) },
+      { label: "3. 제경비", 합계금액: excelLib.formulaCell("I3*110/100", 제경비), 비고: `직접인건비×${rates.제경비율}%` },
+      { label: "4. 기술료", 합계금액: excelLib.formulaCell("(I3+I5)*20/100", 기술료), 비고: `(직접인건비+제경비)×${rates.기술료율}%` },
+      { label: "소   계", 합계금액: excelLib.formulaCell("SUM(I3:I6)", 소계), bold: true },
+      { label: "5. 손해배상공제료", 합계금액: excelLib.formulaCell(`'${ROAD_INSURANCE_SHEET}'!B5`, 손해공제비기본값), 비고: "엔지니어링공제조합 견적 반영" },
+      { label: "6. 절   사", 합계금액: 0, 비고: "미적용(정책 미정)" },
+      { label: "합   계", 합계금액: excelLib.formulaCell("SUM(I7:I9)", 합계), bold: true },
+      { label: "7. 부가가치세", 합계금액: excelLib.formulaCell("I10*10/100", 부가세), 비고: `합계×${rates.부가세율}%` },
+      { label: "총 용 역 비", 합계금액: excelLib.formulaCell("I10+I11", 총용역비), bold: true },
+    ],
+  });
+
+  const unitPriceItemDefs = criteriaResult.map((row, i) => ({
+    품목명: row.세부항목 ? `[${row.phase}] ${row.업무구분} ${row.세부항목}` : `[${row.phase}] ${row.업무구분}`,
+    기간: labor.rows[i].기간 || 1,
+    등급별: roadCalc.GRADES.filter((g) => row.grades[g] > 0).map((g) => ({ 등급: g, 인원: row.grades[g] })),
+  }));
+  excelLib.buildUnitPriceListSheet(wb.addWorksheet("4.일위대가"), {
+    items: excelLib.buildUnitPriceItems(unitPriceItemDefs, wageByGrade, ROAD_SECTOR_COL),
+  });
+
+  const laborSheet = wb.addWorksheet("5.투입인원수 산정");
+  excelLib.buildLaborEstimateSheet(laborSheet, { GRADES: roadCalc.GRADES, rows: roadLaborRows });
+  excelLib.embedReferenceImages(wb, laborSheet, {
+    buffers: readCriteriaImages("road", "투입인원수_산정기준", input.variant),
+    startCol: nextFreeCol(laborSheet), row: 0, width: 420, height: 594,
+  });
+
+  const factorSheet = wb.addWorksheet(ROAD_FACTOR_SHEET);
+  const factorSheetResult = excelLib.buildFactorSheet(factorSheet, {
+    사업조건,
+    적용계수,
+    과업별적용: {
+      columns: [
+        { key: "업무구분", type: "name", header: "업 무 구 분" },
+        { key: "적용배율", type: "qty", header: "적용배율" },
+        { key: "비고", type: "note", header: "비 고" },
+        ...roadCalc.GRADES.map((g) => ({ key: `기준_${g}`, type: "qty", header: `${g}\n(기준)` })),
+        ...roadCalc.GRADES.map((g) => ({ key: `최종_${g}`, type: "qty", header: `${g}\n(최종)` })),
+      ],
+      rows: factorRows,
+    },
+  });
+  if (factorSheetResult.과업별시작행 !== 과업별시작행) {
+    throw new Error(`"5.투입인원수 산정"이 참조한 행(${과업별시작행})과 실제 "${ROAD_FACTOR_SHEET}" 레이아웃이 어긋났다.`);
+  }
+  excelLib.embedReferenceImages(wb, factorSheet, {
+    buffers: readCriteriaImages("road", "환산계수_보정계수", input.variant),
+    startCol: nextFreeCol(factorSheet), row: 0, width: 420, height: 594,
+  });
+
+  excelLib.buildListSheet(wb.addWorksheet("7.경비"), {
+    title: "단   가   산   출   서",
+    columns: [
+      { key: "항목", type: "name", header: "항 목" },
+      { key: "산출내역", type: "spec", header: "산 출 내 역", width: 32 },
+      { key: "수량", type: "qty", header: "수 량" },
+      { key: "단위", type: "unit", header: "단 위" },
+      { key: "단가", type: "amount", header: "단 가" },
+      { key: "금액", type: "amount", header: "금 액" },
+    ],
+    rows: buildDirectExpenseRows(직접경비, ["제출도서 인쇄비", "홍보비", "현장조사 경비"]),
+    totalColumns: ["금액"],
+  });
+
+  const wageTable = await environmentCalc.fetchWageTableRows(admin.firestore());
+  const wageSheet = wb.addWorksheet("8.노임단가");
+  excelLib.buildListSheet(wageSheet, {
+    title: "노   임   단   가",
+    columns: [
+      { key: "직종명", type: "name", header: "직 종 명", width: 14 },
+      ...["기계설비", "전기", "정보통신", "건설", "환경", "원자력", "기타"].map((f) => ({ key: f, type: "amount", header: f, width: 12 })),
+    ],
+    rows: wageTable,
+    totalColumns: [],
+  });
+  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 10, row: 0, width: 480, height: 679 });
+
+  excelLib.buildEngineeringInsuranceSheet(wb.addWorksheet(ROAD_INSURANCE_SHEET), { 견적액: 손해공제비기본값 });
+
+  wb.eachSheet((ws) => excelLib.applyCleanPrintFrame(ws));
+
+  return Buffer.from(await wb.xlsx.writeBuffer());
+}
+
+async function buildRoadDirective({ variant, 용역명, 발주기관명, 과업대상지, 노선연장표시, 과업기간표시, input }) {
+  const templatePath = path.join(__dirname, "serviceBlueprint", "road", "templates", `${variant}.hwpx`);
+  const zip = await JSZip.loadAsync(fs.readFileSync(templatePath));
+  const sectionNames = Object.keys(zip.files).filter((n) => /^Contents\/section\d+\.xml$/i.test(n));
+
+  const today = new Date().toISOString().slice(0, 10);
+  const valueByToken = {
+    "용역명": 용역명,
+    "날짜": today,
+    "발주기관명": 발주기관명,
+    "과업대상지": 과업대상지,
+    "노선연장": 노선연장표시,
+    "도로등급": input.도로등급,
+    "차로수": input.차로수,
+    "과업기간": 과업기간표시,
+    "성과품부수": "10", // detail(실시설계) 템플릿에만 있는 토큰(병합 전 road_detail 템플릿 그대로 재사용) — 다른 variant 템플릿엔 이 자리가 없어 무시됨.
+  };
+
+  for (const name of sectionNames) {
+    let xml = await zip.file(name).async("string");
+    xml = xml.replace(/\{\{([^}]+)\}\}/g, (m, token) => {
+      const value = valueByToken[token.trim()];
+      return value != null ? escapeXml(value) : m;
+    });
+    zip.file(name, xml);
+  }
+
+  return zip.generateAsync({ type: "nodebuffer" });
+}
+
+exports.generateRoadDocuments = onCall({ memory: "512MiB", timeoutSeconds: 60 }, async (request) => {
+  const uid = request.auth && request.auth.uid;
+  if (!uid) throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
+
+  const data = request.data || {};
+  const 용역명 = String(data.용역명 || "").trim();
+  const 발주기관명 = String(data.발주기관명 || "").trim();
+  const 과업대상지 = String(data.과업대상지 || "").trim();
+  const 과업기간일수 = Number(data.과업기간일수);
+  if (!용역명 || !발주기관명 || !과업대상지) {
+    throw new HttpsError("invalid-argument", "용역명·발주기관명·과업대상지를 모두 입력해주세요.");
+  }
+  if (!Number.isFinite(과업기간일수) || 과업기간일수 <= 0) {
+    throw new HttpsError("invalid-argument", "과업기간(일수)을 올바르게 입력해주세요.");
+  }
+
+  const input = assertRoadInput(data);
+  const { criteriaRows, wageByGrade, criteriaResult, labor, statement } = await runRoadCalculation(input);
+  await consumeGeneration(uid);
+
+  const 노선연장표시 = roadCalc.formatLength(input.노선연장);
+  const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
+
+  const [xlsxBuf, hwpxBuf] = await Promise.all([
+    buildRoadExcel({ 용역명, 발주기관명, 과업대상지, 노선연장표시, 과업기간표시, input, criteriaRows, wageByGrade, criteriaResult, labor, statement }),
+    buildRoadDirective({ variant: input.variant, 용역명, 발주기관명, 과업대상지, 노선연장표시, 과업기간표시, input }),
+  ]);
+
+  return {
+    fileBaseName: 용역명,
+    도급예정액: statement.도급예정액,
+    statement,
+    xlsxBase64: xlsxBuf.toString("base64"),
+    hwpxBase64: hwpxBuf.toString("base64"),
+  };
+});
+
+// ── 조경설계(기본설계/실시설계/기본및실시설계/BF예비인증) 대행비 산정 ──────────────────────
+// 산업통상자원부 고시 [24년 공표] 「조경 설계 표준품셈」을 코드로 옮긴 것(2026-12-13, 사용자가
+// 산출근거 라이브러리에 직접 등재한 PDF를 전수 대조해 작성 — landscape/calc.js 파일 상단 주석 참고).
+// basic/detail/basic_detail 3개 variant는 입력 모양(면적·성격·난이도)이 완전히 같고, bf만
+// 보정계수 구조 자체가 달라(공원유형·시설면적) 입력 검증 분기를 variant로 나눈다.
+const LANDSCAPE_STAGE_LABELS = {
+  basic: "기본설계",
+  detail: "실시설계",
+  basic_detail: "기본및실시설계",
+  bf: "BF예비인증",
+};
+function landscapeVariant(단계) {
+  return Object.keys(LANDSCAPE_STAGE_LABELS).find((k) => LANDSCAPE_STAGE_LABELS[k] === 단계);
+}
+
+function assertLandscapeInput(data) {
+  const d = data || {};
+  const variant = landscapeVariant(d.단계);
+  if (!variant) {
+    throw new HttpsError("invalid-argument", `단계를 올바르게 선택해주세요. (${Object.values(LANDSCAPE_STAGE_LABELS).join("/")})`);
+  }
+  const input = { variant, 단계: d.단계, rates: d.rates ? d.rates : {} };
+
+  if (variant === "bf") {
+    if (!(d.공원유형 in landscapeCalc.BF_PARK_TYPE_COEF)) {
+      throw new HttpsError("invalid-argument", `공원유형을 올바르게 선택해주세요. (${Object.keys(landscapeCalc.BF_PARK_TYPE_COEF).join("/")})`);
+    }
+    const 시설면적 = Number(d.시설면적);
+    if (!Number.isFinite(시설면적) || 시설면적 <= 0) {
+      throw new HttpsError("invalid-argument", "시설면적(㎡)을 올바르게 입력해주세요.");
+    }
+    input.공원유형 = d.공원유형;
+    input.시설면적 = 시설면적;
+  } else {
+    const 면적 = Number(d.면적);
+    if (!Number.isFinite(면적) || 면적 <= 0) {
+      throw new HttpsError("invalid-argument", "대상 면적(㎡)을 올바르게 입력해주세요.");
+    }
+    if (!(d.성격 in landscapeCalc.SEONGGYEOK_COEF)) {
+      throw new HttpsError("invalid-argument", `대상지 성격을 올바르게 선택해주세요. (${Object.keys(landscapeCalc.SEONGGYEOK_COEF).join("/")})`);
+    }
+    const nanidoMap = landscapeCalc.NANIDO_COEF[d.성격] || {};
+    if (!(d.난이도 in nanidoMap)) {
+      throw new HttpsError("invalid-argument", `업무난이도를 올바르게 선택해주세요. (${Object.keys(nanidoMap).join("/")})`);
+    }
+    input.면적 = 면적;
+    input.성격 = d.성격;
+    input.난이도 = d.난이도;
+  }
+  return input;
+}
+
+async function runLandscapeCalculation(input) {
+  const db = admin.firestore();
+  const [criteriaRows, wageByGrade] = await Promise.all([
+    landscapeCalc.fetchCriteriaRows(db, input.variant),
+    landscapeCalc.fetchWageByGrade(db),
+  ]);
+  const criteriaResult = landscapeCalc.computeCriteriaResult(input.variant, criteriaRows, input);
+  const labor = landscapeCalc.computeLaborCost(criteriaResult, wageByGrade);
+  const statement = environmentCalc.computeStatement(labor.직접인건비, input.rates);
+  return { criteriaRows, wageByGrade, criteriaResult, labor, statement };
+}
+
+// 미리보기 — 금액 계산만 돌려준다(파일 생성 없음, AI 호출 없음이라 포인트 과금도 없음).
+exports.calculateLandscapeFee = onCall({ memory: "256MiB", timeoutSeconds: 30 }, async (request) => {
+  const uid = request.auth && request.auth.uid;
+  if (!uid) throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
+
+  const input = assertLandscapeInput(request.data);
+  const { criteriaResult, labor, statement } = await runLandscapeCalculation(input);
+
+  const technicalRows = labor.rows
+    .filter((r) => r.계 > 0)
+    .map((r) => ({ 업무구분: r.업무구분, 단위: r.단위, grades: r.grades, 기간: r.기간, 계: r.계 }));
+
+  return { technicalRows, 직접인건비: labor.직접인건비, statement };
+});
+
+const LANDSCAPE_SECTOR_COL = 5; // 노임단가표 "건설" 열 — landscapeCalc.WAGE_FIELD와 일치
+const LANDSCAPE_FACTOR_SHEET = "6.보정계수·환산계수 산출";
+const LANDSCAPE_INSURANCE_SHEET = "9.엔지니어링공제비";
+
+async function buildLandscapeExcel({
+  용역명, 발주기관명, 과업대상지, 과업기간표시,
+  input, criteriaRows, wageByGrade, criteriaResult, labor, statement,
+}) {
+  const ExcelJS = require("exceljs");
+
+  const factorRows = criteriaRows.map((row, i) => {
+    const entry = {
+      업무구분: row.업무구분,
+      적용배율: criteriaResult[i].적용배율,
+      비고: criteriaResult[i].비고,
+    };
+    landscapeCalc.GRADES.forEach((g) => {
+      entry[`기준_${g}`] = row.grades[g] || "";
+      entry[`최종_${g}`] = criteriaResult[i].grades[g] || "";
+    });
+    return entry;
+  });
+
+  const 사업조건 = input.variant === "bf"
+    ? [
+        { 항목: "단계", 값: LANDSCAPE_STAGE_LABELS[input.variant] },
+        { 항목: "공원유형", 값: input.공원유형 },
+        { 항목: "시설면적", 값: landscapeCalc.formatArea(input.시설면적) },
+      ]
+    : [
+        { 항목: "단계", 값: LANDSCAPE_STAGE_LABELS[input.variant] },
+        { 항목: "대상 면적", 값: landscapeCalc.formatArea(input.면적) },
+        { 항목: "대상지 성격", 값: input.성격 },
+        { 항목: "업무난이도", 값: input.난이도 },
+      ];
+  const 적용계수 = input.variant === "bf"
+    ? [{ 항목: "보정계수(업무난이도×시설면적)", 값: landscapeCalc.computeBfCorrectionFactor(input) }]
+    : [{ 항목: "보정계수(성격×난이도)", 값: landscapeCalc.computeCorrectionFactor(input) }];
+  const 과업별시작행 = excelLib.factorSheetTaskStartRow(사업조건.length, 적용계수.length);
+
+  const laborItems = criteriaRows.map((row, i) => ({
+    업무구분: row.업무구분,
+    단위: row.단위,
+    기간: labor.rows[i].기간 || 1,
+    counts: row.grades,
+    적용배율: excelLib.formulaCell(`'${LANDSCAPE_FACTOR_SHEET}'!B${과업별시작행 + i}`, factorRows[i].적용배율),
+  }));
+  const { rows: landscapeLaborRows, 직접인건비 } = excelLib.buildLaborRows(laborItems, landscapeCalc.GRADES, wageByGrade, LANDSCAPE_SECTOR_COL);
+  const landscapeMoneyCol = excelLib.gradeColLetter(landscapeCalc.GRADES.length + 3);
+  const laborRange = `${landscapeMoneyCol}3:${landscapeMoneyCol}${2 + laborItems.length}`;
+
+  const { rates } = statement;
+  const byType = Object.fromEntries(statement.rows.map((r) => [r.공종, r.금액]));
+  const 직접경비 = rates.직접경비;
+  const 제경비 = byType["제경비"];
+  const 기술료 = byType["기술료"];
+  const 소계 = 직접인건비 + 직접경비 + 제경비 + 기술료;
+  const 손해공제비기본값 = byType["손해공제비"];
+  const 합계 = 소계 + 손해공제비기본값;
+  const 부가세 = byType["부가가치세"];
+  const 총용역비 = statement.도급예정액;
+
+  const today = new Date();
+  const 연도 = `${today.getFullYear()}년`;
+  const 작성연월 = `${today.getFullYear()}년 ${today.getMonth() + 1}월`;
+
+  const wb = new ExcelJS.Workbook();
+
+  excelLib.buildCoverPageSheet(wb.addWorksheet("1.설계표지"), { 연도, 용역명, 발주기관명 });
+
+  excelLib.buildSummarySheet(wb.addWorksheet("2.갑지"), {
+    용역명,
+    작성연월,
+    사업위치: 과업대상지,
+    사업개요: 사업조건.map((c) => `${c.항목} : ${c.값}`),
+    사업기간: 과업기간표시,
+    총용역비: excelLib.formulaCell("'3.총괄'!I12", 총용역비),
+    순용역비: excelLib.formulaCell("'3.총괄'!I10", 합계),
+    부가가치세: excelLib.formulaCell("'3.총괄'!I11", 부가세),
+    발주기관명,
+  });
+
+  excelLib.buildOverallSheet(wb.addWorksheet("3.총괄"), {
+    rows: [
+      { label: "1. 직접인건비", 노무비: excelLib.formulaCell(`SUM('5.투입인원수 산정'!${laborRange})`, 직접인건비), 합계금액: excelLib.formulaCell("E3", 직접인건비) },
+      { label: "2. 직접경비", 경비금액: excelLib.formulaCell("'7.경비'!F6", 직접경비), 합계금액: excelLib.formulaCell("G4", 직접경비) },
+      { label: "3. 제경비", 합계금액: excelLib.formulaCell("I3*110/100", 제경비), 비고: `직접인건비×${rates.제경비율}%` },
+      { label: "4. 기술료", 합계금액: excelLib.formulaCell("(I3+I5)*20/100", 기술료), 비고: `(직접인건비+제경비)×${rates.기술료율}%` },
+      { label: "소   계", 합계금액: excelLib.formulaCell("SUM(I3:I6)", 소계), bold: true },
+      { label: "5. 손해배상공제료", 합계금액: excelLib.formulaCell(`'${LANDSCAPE_INSURANCE_SHEET}'!B5`, 손해공제비기본값), 비고: "엔지니어링공제조합 견적 반영" },
+      { label: "6. 절   사", 합계금액: 0, 비고: "미적용(정책 미정)" },
+      { label: "합   계", 합계금액: excelLib.formulaCell("SUM(I7:I9)", 합계), bold: true },
+      { label: "7. 부가가치세", 합계금액: excelLib.formulaCell("I10*10/100", 부가세), 비고: `합계×${rates.부가세율}%` },
+      { label: "총 용 역 비", 합계금액: excelLib.formulaCell("I10+I11", 총용역비), bold: true },
+    ],
+  });
+
+  const unitPriceItemDefs = criteriaResult.map((row, i) => ({
+    품목명: row.업무구분,
+    기간: labor.rows[i].기간 || 1,
+    등급별: landscapeCalc.GRADES.filter((g) => row.grades[g] > 0).map((g) => ({ 등급: g, 인원: row.grades[g] })),
+  }));
+  excelLib.buildUnitPriceListSheet(wb.addWorksheet("4.일위대가"), {
+    items: excelLib.buildUnitPriceItems(unitPriceItemDefs, wageByGrade, LANDSCAPE_SECTOR_COL),
+  });
+
+  const laborSheet = wb.addWorksheet("5.투입인원수 산정");
+  excelLib.buildLaborEstimateSheet(laborSheet, { GRADES: landscapeCalc.GRADES, rows: landscapeLaborRows });
+  excelLib.embedReferenceImages(wb, laborSheet, {
+    buffers: readCriteriaImages("landscape", "투입인원수_산정기준", input.variant),
+    startCol: nextFreeCol(laborSheet), row: 0, width: 420, height: 594,
+  });
+
+  const factorSheet = wb.addWorksheet(LANDSCAPE_FACTOR_SHEET);
+  const factorSheetResult = excelLib.buildFactorSheet(factorSheet, {
+    사업조건,
+    적용계수,
+    과업별적용: {
+      columns: [
+        { key: "업무구분", type: "name", header: "업 무 구 분" },
+        { key: "적용배율", type: "qty", header: "적용배율" },
+        { key: "비고", type: "note", header: "비 고", width: 28 },
+        ...landscapeCalc.GRADES.map((g) => ({ key: `기준_${g}`, type: "qty", header: `${g}\n(기준)` })),
+        ...landscapeCalc.GRADES.map((g) => ({ key: `최종_${g}`, type: "qty", header: `${g}\n(최종)` })),
+      ],
+      rows: factorRows,
+    },
+  });
+  if (factorSheetResult.과업별시작행 !== 과업별시작행) {
+    throw new Error(`"5.투입인원수 산정"이 참조한 행(${과업별시작행})과 실제 "${LANDSCAPE_FACTOR_SHEET}" 레이아웃이 어긋났다.`);
+  }
+  excelLib.embedReferenceImages(wb, factorSheet, {
+    buffers: readCriteriaImages("landscape", "환산계수_보정계수", input.variant),
+    startCol: nextFreeCol(factorSheet), row: 0, width: 420, height: 594,
+  });
+
+  excelLib.buildListSheet(wb.addWorksheet("7.경비"), {
+    title: "단   가   산   출   서",
+    columns: [
+      { key: "항목", type: "name", header: "항 목" },
+      { key: "산출내역", type: "spec", header: "산 출 내 역", width: 32 },
+      { key: "수량", type: "qty", header: "수 량" },
+      { key: "단위", type: "unit", header: "단 위" },
+      { key: "단가", type: "amount", header: "단 가" },
+      { key: "금액", type: "amount", header: "금 액" },
+    ],
+    rows: buildDirectExpenseRows(직접경비, ["제출도서 인쇄비", "홍보비", "현장조사 경비"]),
+    totalColumns: ["금액"],
+  });
+
+  const wageTable = await environmentCalc.fetchWageTableRows(admin.firestore());
+  const wageSheet = wb.addWorksheet("8.노임단가");
+  excelLib.buildListSheet(wageSheet, {
+    title: "노   임   단   가",
+    columns: [
+      { key: "직종명", type: "name", header: "직 종 명", width: 14 },
+      ...["기계설비", "전기", "정보통신", "건설", "환경", "원자력", "기타"].map((f) => ({ key: f, type: "amount", header: f, width: 12 })),
+    ],
+    rows: wageTable,
+    totalColumns: [],
+  });
+  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 10, row: 0, width: 480, height: 679 });
+
+  excelLib.buildEngineeringInsuranceSheet(wb.addWorksheet(LANDSCAPE_INSURANCE_SHEET), { 견적액: 손해공제비기본값 });
+
+  wb.eachSheet((ws) => excelLib.applyCleanPrintFrame(ws));
+
+  return Buffer.from(await wb.xlsx.writeBuffer());
+}
+
+// 과업지시서 템플릿은 2026-12-13에 "[24년 공표] 조경 설계 표준품셈" 원문(가.정의 및 적용범위,
+// 다.업무별 주요내용/부록Ⅱ 세부 업무의 정의)을 그대로 근거로 삼아 초안을 생성했다 — 다른 바구니와
+// 달리 실제 공고문 사례를 구하지 못해 품셈 원문 기반으로만 작성한 "초안" 단계이니, 배포 전 한 번
+// 검토를 권한다(§산출근거 라이브러리/43~46. 조경설계(...)에 원문 발췌·업무정의 PDF를 같이 둠).
+async function buildLandscapeDirective({ variant, 용역명, 발주기관명, 과업대상지, 과업기간표시, input }) {
+  const templatePath = path.join(__dirname, "serviceBlueprint", "landscape", "templates", `${variant}.hwpx`);
+  const zip = await JSZip.loadAsync(fs.readFileSync(templatePath));
+  const sectionNames = Object.keys(zip.files).filter((n) => /^Contents\/section\d+\.xml$/i.test(n));
+
+  const today = new Date().toISOString().slice(0, 10);
+  const valueByToken = variant === "bf"
+    ? {
+        "용역명": 용역명, "날짜": today, "발주기관명": 발주기관명, "과업대상지": 과업대상지,
+        "공원유형": input.공원유형, "시설면적": landscapeCalc.formatArea(input.시설면적),
+        "과업기간": 과업기간표시,
+      }
+    : {
+        "용역명": 용역명, "날짜": today, "발주기관명": 발주기관명, "과업대상지": 과업대상지,
+        "면적": landscapeCalc.formatArea(input.면적), "성격": input.성격, "난이도": input.난이도,
+        "과업기간": 과업기간표시,
+      };
+
+  for (const name of sectionNames) {
+    let xml = await zip.file(name).async("string");
+    xml = xml.replace(/\{\{([^}]+)\}\}/g, (m, token) => {
+      const value = valueByToken[token.trim()];
+      return value != null ? escapeXml(value) : m;
+    });
+    zip.file(name, xml);
+  }
+
+  return zip.generateAsync({ type: "nodebuffer" });
+}
+
+exports.generateLandscapeDocuments = onCall({ memory: "512MiB", timeoutSeconds: 60 }, async (request) => {
+  const uid = request.auth && request.auth.uid;
+  if (!uid) throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
+
+  const data = request.data || {};
+  const 용역명 = String(data.용역명 || "").trim();
+  const 발주기관명 = String(data.발주기관명 || "").trim();
+  const 과업대상지 = String(data.과업대상지 || "").trim();
+  const 과업기간일수 = Number(data.과업기간일수);
+  if (!용역명 || !발주기관명 || !과업대상지) {
+    throw new HttpsError("invalid-argument", "용역명·발주기관명·과업대상지를 모두 입력해주세요.");
+  }
+  if (!Number.isFinite(과업기간일수) || 과업기간일수 <= 0) {
+    throw new HttpsError("invalid-argument", "과업기간(일수)을 올바르게 입력해주세요.");
+  }
+
+  const input = assertLandscapeInput(data);
+  const { criteriaRows, wageByGrade, criteriaResult, labor, statement } = await runLandscapeCalculation(input);
+  await consumeGeneration(uid);
+
+  const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
+
+  const [xlsxBuf, hwpxBuf] = await Promise.all([
+    buildLandscapeExcel({ 용역명, 발주기관명, 과업대상지, 과업기간표시, input, criteriaRows, wageByGrade, criteriaResult, labor, statement }),
+    buildLandscapeDirective({ variant: input.variant, 용역명, 발주기관명, 과업대상지, 과업기간표시, input }),
+  ]);
+
+  return {
+    fileBaseName: 용역명,
+    도급예정액: statement.도급예정액,
+    statement,
+    xlsxBase64: xlsxBuf.toString("base64"),
+    hwpxBase64: hwpxBuf.toString("base64"),
+  };
+});
+
+// 1회성 관리자 시딩 함수(seedLandscapeCriteria)는 Firestore 업로드 완료 후 제거함(다른 바구니
+// 때와 동일한 관례) — pumsem_landscape_criteria_{basic,detail,basic_detail,bf} 4개 컬렉션
+// 업로드 완료(2026-12-14, {"basic":27,"detail":27,"basic_detail":28,"bf":5}).
+
 // ── 복합 용역: 여러 품셈을 하나의 산출내역서·과업지시서로 묶기(최대 3개, 2026-12-10) ──────
 // 노임단가(8)·보험료(9) 탭은 완전히 공통이고, 제경비(110%)·기술료(20%)·부가세(10%)율이
 // 전 품목 공통이라(computeStatement가 어느 바구니에서나 같은 기본값을 쓴다는 걸 확인함),
@@ -2959,49 +3324,6 @@ async function preparePipeCleaningItem(rawInput) {
   };
 }
 
-async function prepareRoadDetailItem(rawInput) {
-  const input = assertRoadDetailInput(rawInput);
-  const { criteriaRows, wageByGrade, criteriaResult, labor } = await runRoadDetailCalculation(input);
-  const rows = criteriaRows.map((row, i) => ({
-    업무구분: criteriaResult[i].세부항목 ? `${criteriaResult[i].업무구분} - ${criteriaResult[i].세부항목}` : criteriaResult[i].업무구분,
-    단위: row.단위,
-    기간: labor.rows[i].기간 || 1,
-    기준grades: row.grades,
-    grades: criteriaResult[i].grades,
-    적용배율: criteriaResult[i].적용배율,
-    비고: criteriaResult[i].비고 || `환산계수 ${row.환산계수 || "없음"}`,
-  }));
-  const corr = roadDetailCalc.computeCorrectionFactors(input);
-  const unitPriceItemDefs = criteriaResult.map((row, i) => ({
-    품목명: row.세부항목 ? `${row.업무구분} ${row.세부항목}` : row.업무구분,
-    기간: labor.rows[i].기간 || 1,
-    등급별: roadDetailCalc.GRADES.filter((g) => row.grades[g] > 0).map((g) => ({ 등급: g, 인원: row.grades[g] })),
-  }));
-  return {
-    key: "road_detail", label: "도로 실시설계",
-    GRADES: roadDetailCalc.GRADES, SECTOR_COL: 5, wageKeyByGrade: {}, wageByGrade,
-    rows,
-    사업조건: [
-      { 항목: "노선연장", 값: roadDetailCalc.formatLength(input.노선연장) },
-      { 항목: "도로등급", 값: input.도로등급 },
-      { 항목: "공사성격", 값: input.공사성격 },
-      { 항목: "지역특성", 값: input.지역특성 },
-      { 항목: "차로수", 값: input.차로수 },
-    ],
-    적용계수: [
-      { 항목: "보정계수(도로등급)", 값: corr.도로등급 },
-      { 항목: "보정계수(공사성격)", 값: corr.공사성격 },
-      { 항목: "보정계수(지역특성)", 값: corr.지역특성 },
-      { 항목: "보정계수(차로수)", 값: corr.차로수 },
-    ],
-    unitPriceItemDefs,
-    직접인건비: labor.직접인건비,
-    직접경비: (input.rates && input.rates.직접경비) ?? 5000000,
-    설명: "도로를 새로 내거나 확장하는 공사의 실시설계 용역",
-    referenceImages: { basketFolder: "road_detail", variant: null },
-  };
-}
-
 async function preparePostEiaItem(rawInput) {
   const input = assertPostEiaInput(rawInput);
   const { criteriaRows, wageByGrade, criteriaResult, labor, threshold } = await runPostEiaCalculation(input);
@@ -3122,14 +3444,98 @@ async function prepareWaterworksItem(rawInput) {
   };
 }
 
+async function prepareRoadItem(rawInput) {
+  const input = assertRoadInput(rawInput);
+  const { criteriaRows, wageByGrade, criteriaResult, labor } = await runRoadCalculation(input);
+  const rows = criteriaRows.map((row, i) => ({
+    업무구분: criteriaResult[i].세부항목 ? `[${row.phase}] ${criteriaResult[i].업무구분} - ${criteriaResult[i].세부항목}` : `[${row.phase}] ${criteriaResult[i].업무구분}`,
+    단위: row.단위,
+    기간: labor.rows[i].기간 || 1,
+    기준grades: row.grades,
+    grades: criteriaResult[i].grades,
+    적용배율: criteriaResult[i].적용배율,
+    비고: criteriaResult[i].비고 || `환산계수 ${row.환산계수 || "없음"}`,
+  }));
+  const corr = roadCalc.computeCorrectionFactors(input.variant, input);
+  const unitPriceItemDefs = criteriaResult.map((row, i) => ({
+    품목명: row.세부항목 ? `[${row.phase}] ${row.업무구분} ${row.세부항목}` : `[${row.phase}] ${row.업무구분}`,
+    기간: labor.rows[i].기간 || 1,
+    등급별: roadCalc.GRADES.filter((g) => row.grades[g] > 0).map((g) => ({ 등급: g, 인원: row.grades[g] })),
+  }));
+  return {
+    key: "road", label: "도로",
+    GRADES: roadCalc.GRADES, SECTOR_COL: 5, wageKeyByGrade: {}, wageByGrade,
+    rows,
+    사업조건: [
+      { 항목: "단계", 값: ROAD_STAGE_LABELS[input.variant] },
+      { 항목: "노선연장", 값: roadCalc.formatLength(input.노선연장) },
+      { 항목: "도로등급", 값: input.도로등급 },
+      { 항목: "차로수", 값: input.차로수 },
+    ],
+    적용계수: Object.keys(corr).map((key) => ({ 항목: `보정계수(${key})`, 값: corr[key] })),
+    unitPriceItemDefs,
+    직접인건비: labor.직접인건비,
+    직접경비: (input.rates && input.rates.직접경비) ?? 5000000,
+    설명: "도로를 새로 내거나 확장하는 공사의 설계 용역",
+    referenceImages: { basketFolder: "road", variant: input.variant },
+  };
+}
+
+async function prepareLandscapeItem(rawInput) {
+  const input = assertLandscapeInput(rawInput);
+  const { criteriaRows, wageByGrade, criteriaResult, labor } = await runLandscapeCalculation(input);
+  const rows = criteriaRows.map((row, i) => ({
+    업무구분: criteriaResult[i].업무구분,
+    단위: row.단위,
+    기간: labor.rows[i].기간 || 1,
+    기준grades: row.grades,
+    grades: criteriaResult[i].grades,
+    적용배율: criteriaResult[i].적용배율,
+    비고: criteriaResult[i].비고,
+  }));
+  const unitPriceItemDefs = criteriaResult.map((row, i) => ({
+    품목명: row.업무구분,
+    기간: labor.rows[i].기간 || 1,
+    등급별: landscapeCalc.GRADES.filter((g) => row.grades[g] > 0).map((g) => ({ 등급: g, 인원: row.grades[g] })),
+  }));
+  const 사업조건 = input.variant === "bf"
+    ? [
+        { 항목: "단계", 값: LANDSCAPE_STAGE_LABELS[input.variant] },
+        { 항목: "공원유형", 값: input.공원유형 },
+        { 항목: "시설면적", 값: landscapeCalc.formatArea(input.시설면적) },
+      ]
+    : [
+        { 항목: "단계", 값: LANDSCAPE_STAGE_LABELS[input.variant] },
+        { 항목: "대상 면적", 값: landscapeCalc.formatArea(input.면적) },
+        { 항목: "대상지 성격", 값: input.성격 },
+        { 항목: "업무난이도", 값: input.난이도 },
+      ];
+  const 적용계수 = input.variant === "bf"
+    ? [{ 항목: "보정계수(업무난이도×시설면적)", 값: landscapeCalc.computeBfCorrectionFactor(input) }]
+    : [{ 항목: "보정계수(성격×난이도)", 값: landscapeCalc.computeCorrectionFactor(input) }];
+  return {
+    key: "landscape", label: "조경설계",
+    GRADES: landscapeCalc.GRADES, SECTOR_COL: 5, wageKeyByGrade: {}, wageByGrade,
+    rows,
+    사업조건,
+    적용계수,
+    unitPriceItemDefs,
+    직접인건비: labor.직접인건비,
+    직접경비: (input.rates && input.rates.직접경비) ?? 5000000,
+    설명: "도시공원·녹지 등 조경 시설을 설계하거나 BF(Barrier Free) 예비인증을 받는 용역",
+    referenceImages: { basketFolder: "landscape", variant: input.variant },
+  };
+}
+
 const COMBINED_ADAPTERS = {
   environment: prepareEnvironmentItem,
   traffic: prepareTrafficItem,
   pipecleaning: preparePipeCleaningItem,
-  road_detail: prepareRoadDetailItem,
   post_eia: preparePostEiaItem,
   design_safety_review: prepareDfsItem,
   waterworks: prepareWaterworksItem,
+  road: prepareRoadItem, // variant "detail"(실시설계)도 여기로 합쳐짐 — road_detail 전용 어댑터는 폐기
+  landscape: prepareLandscapeItem,
 };
 
 async function runCombinedCalculation(selections) {
@@ -3421,3 +3827,7 @@ exports.generateCombinedDocuments = onCall({ memory: "512MiB", timeoutSeconds: 6
 });
 
 
+
+// 1회성 관리자 시딩 함수(applyDefinitionFields)는 Firestore 업데이트 완료 후 제거함(기존 관례와
+// 동일) — 2026-12-12, 전 바구니(교통영향평가 제외 — 업무정의 원본 자료 부재) criteria 문서에
+// `정의` 필드 562건 병합(update) 완료. 상세 수치는 "용역청사진 통합 메모.md" §28 참고.
