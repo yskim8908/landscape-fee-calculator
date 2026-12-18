@@ -1,0 +1,19 @@
+[
+  { "collection": "pumsem_environment_criteria", "dir": "environment/data/criteria", "shape": "files" },
+  { "collection": "pumsem_pipecleaning_criteria", "dir": "pipecleaning/data/criteria", "shape": "files" },
+  { "collection": "pumsem_road_detail_criteria", "dir": "road_detail/data/criteria", "shape": "files" },
+  { "collection": "pumsem_post_eia_criteria_construction_area", "dir": "postEnvironmentalMonitoring/data/criteria/construction_area", "shape": "files" },
+  { "collection": "pumsem_post_eia_criteria_construction_linear", "dir": "postEnvironmentalMonitoring/data/criteria/construction_linear", "shape": "files" },
+  { "collection": "pumsem_post_eia_criteria_operation_area", "dir": "postEnvironmentalMonitoring/data/criteria/operation_area", "shape": "files" },
+  { "collection": "pumsem_post_eia_criteria_operation_linear", "dir": "postEnvironmentalMonitoring/data/criteria/operation_linear", "shape": "files" },
+  { "collection": "pumsem_dfs_criteria_civil", "dir": "designSafetyReview/data/criteria/civil", "shape": "files" },
+  { "collection": "pumsem_dfs_criteria_building", "dir": "designSafetyReview/data/criteria/building", "shape": "files" },
+  { "collection": "pumsem_waterworks_criteria_feasibility", "dir": "waterworks/data/criteria/feasibility", "shape": "files" },
+  { "collection": "pumsem_waterworks_criteria_basic", "dir": "waterworks/data/criteria/basic", "shape": "files" },
+  { "collection": "pumsem_waterworks_criteria_detail", "dir": "waterworks/data/criteria/detail", "shape": "files" },
+  { "collection": "pumsem_waterworks_criteria_basic_detail", "dir": "waterworks/data/criteria/basic_detail", "shape": "files" },
+  { "collection": "pumsem_road_criteria_feasibility", "file": "road/data/criteria/feasibility.json", "shape": "array" },
+  { "collection": "pumsem_road_criteria_basic", "file": "road/data/criteria/basic.json", "shape": "array" },
+  { "collection": "pumsem_road_criteria_feasibility_basic", "file": "road/data/criteria/feasibility_basic.json", "shape": "array" },
+  { "collection": "pumsem_road_criteria_basic_detail", "file": "road/data/criteria/basic_detail.json", "shape": "array" }
+]

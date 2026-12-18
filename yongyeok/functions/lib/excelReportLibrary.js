@@ -26,6 +26,9 @@ const FONT_TOTAL = { name: "맑은 고딕", size: 10, bold: true, color: { argb:
 const FILL_TITLE = { type: "pattern", pattern: "solid", fgColor: { argb: "FFE1EAF8" } };
 const FILL_HEADER = { type: "pattern", pattern: "solid", fgColor: { argb: "FFEFF1F5" } };
 const FILL_TOTAL = { type: "pattern", pattern: "solid", fgColor: { argb: "FFF7F8FA" } };
+// 사용자 요청으로 조정된 품목 칸 표시 — "9.엔지니어링공제비" 탭의 사용자 입력칸과 같은 색을
+// 재사용한다(이미 쓰이던 "직접 손댄 칸" 색 규칙, 2026-12-16).
+const FILL_ADJUSTED = { type: "pattern", pattern: "solid", fgColor: { argb: "FFFFF4CE" } };
 
 const THIN = { style: "thin", color: { argb: "FFC4C9D1" } };
 const BORDER_ALL = { top: THIN, left: THIN, bottom: THIN, right: THIN };
@@ -266,11 +269,17 @@ function buildOverallSheet(ws, { rows }) {
 }
 
 // ---- 4) 일위대가 — 품목(호표)별로 등급별 인원·단가·금액이 반복되는 표 ----
+// ⚠ 새 바구니를 추가할 때 반드시 지킬 것: 이 탭의 등급별 "인원"(item.등급별[].인원)은
+// 절대 숫자를 또 계산해서 넣지 말고, 반드시 "5.투입인원수 산정" 탭의 해당 셀을 가리키는
+// formulaCell(index.js의 laborSheetCellRef 참고)로 넣어야 한다 — 두 탭이 각자 숫자를
+// 독립적으로 들고 있으면 한쪽만 고쳤을 때(AI 조정이든 사람이 엑셀에서 직접 고치든) 서로
+// 어긋나는 사고가 난다(2026-12-16, 실제로 8개 바구니 전부에서 발생했던 버그).
 function buildUnitPriceListSheet(ws, { items }) {
   const colMap = writeCostTableHeader(ws);
   let r = 3;
 
   items.forEach((item) => {
+    const itemStartRow = r;
     ws.mergeCells(r, colMap["공종"], r, colMap["단위"]);
     const head = ws.getCell(r, colMap["공종"]);
     head.value = item.품목명;
@@ -315,6 +324,16 @@ function buildUnitPriceListSheet(ws, { items }) {
     sumAmt.value = item.합계금액;
     applyStyle(sumAmt, STYLE.totalNumber);
     sumAmt.numFmt = NUMFMT.amount;
+
+    // 사용자 요청으로 조정된 품목이면 이 품목 블록(헤더~등급별 행~계 행) 전체를 노란색으로
+    // 칠한다 — applyStyle이 이미 테두리·정렬을 다 정해뒀으니, 배경색만 덧씌운다(2026-12-16).
+    if (item.조정됨) {
+      for (let fr = itemStartRow; fr <= r; fr++) {
+        for (let fc = 1; fc <= colMap["비고"]; fc++) {
+          ws.getCell(fr, fc).fill = FILL_ADJUSTED;
+        }
+      }
+    }
     r += 2; // 품목 블록 사이 빈 줄 하나
   });
 }
@@ -366,6 +385,10 @@ function buildListSheet(ws, { title, columns, rows, totalColumns = [], totalLabe
         applyStyle(cell, STYLE.number);
         cell.numFmt = NUMFMT.rate;
       } else applyStyle(cell, STYLE.center);
+      // 사용자 요청으로 조정된 품목 행은 통째로 노란색으로 표시한다 — row.조정됨을 쓰는
+      // 곳(지금은 "투입인원수 산정" 탭)에만 적용되고, 그 필드가 없는 경비·수량산출·노임단가
+      // 탭은 그대로 영향이 없다(2026-12-16).
+      if (row.조정됨) cell.fill = FILL_ADJUSTED;
     });
     totalColumns.forEach((k) => (total[k] += Number(row[k]) || 0));
   });
@@ -379,7 +402,13 @@ function buildListSheet(ws, { title, columns, rows, totalColumns = [], totalLabe
         cell.value = totalLabel;
         applyStyle(cell, STYLE.totalLabel);
       } else if (totalColumns.includes(c.key)) {
-        cell.value = total[c.key];
+        // 합계도 그냥 숫자를 박아넣지 않고 SUM() 수식으로 만든다 — 품목 한 줄을 고쳐도
+        // 합계가 안 따라가던 지점이라, 이 탭을 참조하는 다른 탭(예: "3.총괄")까지 영향을
+        // 받을 수 있다(2026-12-16, "일위대가↔투입인원수" 불일치와 같은 계열의 문제).
+        const col = colLetter(ci + 1);
+        cell.value = rows.length
+          ? formulaCell(`SUM(${col}${firstDataRow}:${col}${firstDataRow + rows.length - 1})`, total[c.key])
+          : total[c.key];
         applyStyle(cell, STYLE.totalNumber);
         cell.numFmt = NUMFMT[c.type] ?? NUMFMT.amount;
       } else {
@@ -448,7 +477,7 @@ function buildLaborRows(items, GRADES, wageByGrade, sectorColIdx, startRow = 3, 
         `ROUND(${gradeColLetter(i)}${r}*${factorCol}${r},2)*VLOOKUP("${wageKey(g)}",'${WAGE_SHEET}'!${WAGE_RANGE},${sectorColIdx},FALSE)`
     ).join("+");
 
-    const row = { 업무구분: item.업무구분, 단위: item.단위, 기간: item.기간, 적용배율 };
+    const row = { 업무구분: item.업무구분, 단위: item.단위, 기간: item.기간, 적용배율, 조정됨: item.조정됨 };
     GRADES.forEach((g) => (row[g] = item.counts[g] ?? ""));
     row["계"] = formulaCell(sumFormula, sumCounts);
     row["금액"] = formulaCell(`ROUND((${amtTerms})*${periodCol}${r},2)`, amount);
@@ -471,8 +500,13 @@ function buildUnitPriceItems(itemDefs, wageByGrade, sectorColIdx, startRow = 3, 
     const 등급별 = def.등급별.map(({ 등급, 인원 }) => {
       const gr = r++;
       gradeRows.push(gr);
+      // 인원이 "5.투입인원수 산정"을 가리키는 수식 셀({formula,result})로 넘어오는 경우가
+      // 있다(2026-12-16, 탭간 연동 수정 이후) — 그대로 곱하면 NaN이 돼서 이 금액 칸의 캐시값이
+      // 비어버리고, 그 결과 엑셀이 열 때 빈칸으로 보였다가 셀을 다시 눌러야만 재계산되는
+      // 증상이 생긴다. 셀에 표시할 값(인원)과 산수에 쓸 값(인원값)을 분리해야 한다.
+      const 인원값 = typeof 인원 === "object" && 인원 !== null ? 인원.result : 인원;
       const 단가 = wageByGrade[등급] || 0;
-      const 금액 = Math.round(인원 * 단가 * 기간 * 100) / 100;
+      const 금액 = Math.round(인원값 * 단가 * 기간 * 100) / 100;
       return {
         등급,
         인원,
@@ -486,7 +520,7 @@ function buildUnitPriceItems(itemDefs, wageByGrade, sectorColIdx, startRow = 3, 
     const sumFormula = gradeRows.length
       ? `SUM(${colLetter(9)}${gradeRows[0]}:${colLetter(9)}${gradeRows[gradeRows.length - 1]})`
       : "0";
-    return { 품목명: def.품목명, 합계금액: formulaCell(sumFormula, 합계금액), 등급별 };
+    return { 품목명: def.품목명, 합계금액: formulaCell(sumFormula, 합계금액), 등급별, 조정됨: def.조정됨 };
   });
 }
 

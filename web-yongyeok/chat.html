@@ -69,13 +69,38 @@
         const generateWaterworksDocuments = httpsCallable(functions, "generateWaterworksDocuments");
         const calculateRoadFee = httpsCallable(functions, "calculateRoadFee");
         const generateRoadDocuments = httpsCallable(functions, "generateRoadDocuments");
+        const calculateRailwayFee = httpsCallable(functions, "calculateRailwayFee");
+        const generateRailwayDocuments = httpsCallable(functions, "generateRailwayDocuments");
+        const previewRailwayDirective = httpsCallable(functions, "previewRailwayDirective");
+        const calculateRailwayTrackFee = httpsCallable(functions, "calculateRailwayTrackFee");
+        const generateRailwayTrackDocuments = httpsCallable(functions, "generateRailwayTrackDocuments");
+        const previewRailwayTrackDirective = httpsCallable(functions, "previewRailwayTrackDirective");
+        const calculatePortFee = httpsCallable(functions, "calculatePortFee");
+        const generatePortDocuments = httpsCallable(functions, "generatePortDocuments");
+        const previewPortDirective = httpsCallable(functions, "previewPortDirective");
+        const calculateRiverFee = httpsCallable(functions, "calculateRiverFee");
+        const generateRiverDocuments = httpsCallable(functions, "generateRiverDocuments");
+        const previewRiverDirective = httpsCallable(functions, "previewRiverDirective");
+        const calculateDamFee = httpsCallable(functions, "calculateDamFee");
+        const generateDamDocuments = httpsCallable(functions, "generateDamDocuments");
+        const previewDamDirective = httpsCallable(functions, "previewDamDirective");
         const calculateLandscapeFee = httpsCallable(functions, "calculateLandscapeFee");
         const generateLandscapeDocuments = httpsCallable(functions, "generateLandscapeDocuments");
         const draftAdditionalDirectiveClauses = httpsCallable(functions, "draftAdditionalDirectiveClauses");
         const explainTerm = httpsCallable(functions, "explainTerm");
+        const interpretAdjustmentRequest = httpsCallable(functions, "interpretAdjustmentRequest");
         const classifyServiceRequest = httpsCallable(functions, "classifyServiceRequest");
         const calculateCombinedFee = httpsCallable(functions, "calculateCombinedFee");
         const generateCombinedDocuments = httpsCallable(functions, "generateCombinedDocuments");
+        // 과업지시서 초안 미리보기(2026-12-16) — 이용권 안 쓰고 hwpx만 만들어 글자만 돌려받는다.
+        const previewEnvironmentDirective = httpsCallable(functions, "previewEnvironmentDirective");
+        const previewTrafficDirective = httpsCallable(functions, "previewTrafficDirective");
+        const previewPipeCleaningDirective = httpsCallable(functions, "previewPipeCleaningDirective");
+        const previewPostEiaDirective = httpsCallable(functions, "previewPostEiaDirective");
+        const previewDfsDirective = httpsCallable(functions, "previewDfsDirective");
+        const previewWaterworksDirective = httpsCallable(functions, "previewWaterworksDirective");
+        const previewRoadDirective = httpsCallable(functions, "previewRoadDirective");
+        const previewLandscapeDirective = httpsCallable(functions, "previewLandscapeDirective");
 
         // pdf.js는 CDN <script>로 전역에 pdfjsLib를 올려준다 — worker 스크립트도 같은 버전으로
         // 맞춰줘야 한다(버전이 어긋나면 "API version X does not match Worker version Y" 에러).
@@ -976,6 +1001,722 @@
             },
         ];
 
+        // ── 질문 대본 — 「건설엔지니어링 대가 등에 관한 기준」[별표1] 제2장 철도(노반)분야 설계
+        // 2-1~2-5에 근거. yongyeok/functions/serviceBlueprint/railway/calc.js와 1:1 대응(2026-12-16).
+        // "타당성조사"/"타당성조사및기본계획" 단계는 교량·터널을 개소 수 하나로만 보는 단순식(simple
+        // 그룹)이라 BIM·연약지반·경간장/방재등급 세분 질문을 아예 건너뛴다. 나머지 세 단계(기본설계·
+        // 실시설계·기본설계및실시설계)는 road의 basic_detail처럼 BIM설계 여부와 교량·터널 경간장/
+        // 방재등급 구간, 연약지반연장까지 물어본다.
+        const RAILWAY_SIMPLE_STAGES = ["타당성조사", "타당성조사및기본계획"];
+        const RAILWAY_QUESTIONS = [
+            {
+                id: "용역명", type: "text",
+                ask: "안녕하세요. AI채팅이 철도(노반) 설계용역 산출내역서와 과업지시서 작성을 도와드릴게요.\n먼저, 이번 용역의 정식 명칭이 뭔가요?",
+                hint: "과업지시서 표지와 본문에 그대로 들어갑니다.",
+                placeholder: "예: OO~OO간 철도건설사업 기본설계 용역",
+            },
+            {
+                id: "발주기관명", type: "text",
+                ask: "발주하시는 기관(또는 회사) 이름을 알려주세요.",
+                placeholder: "예: 국가철도공단",
+            },
+            {
+                id: "과업대상지", type: "text",
+                ask: "사업 대상지(노선 구간)를 알려주세요.",
+                placeholder: "예: OO역 ~ OO역 간",
+            },
+            {
+                id: "단계", type: "choice",
+                ask: "어느 설계단계인가요?",
+                hint: "단계마다 투입인원수 기준표가 따로 있어요. 타당성조사·타당성조사및기본계획은 교량·터널을 '개소 수'로만 간단히 보고, 기본설계부터는 경간장·방재등급까지 세분해서 봐요.",
+                choices: [
+                    { label: "타당성조사", value: "타당성조사" },
+                    { label: "타당성조사및기본계획", value: "타당성조사및기본계획" },
+                    { label: "기본설계", value: "기본설계" },
+                    { label: "실시설계", value: "실시설계" },
+                    { label: "기본설계및실시설계", value: "기본설계및실시설계" },
+                ],
+            },
+            {
+                id: "노선연장", type: "number",
+                ask: "노선연장은 몇 km인가요?",
+                hint: "이 숫자가 핵심입니다 — 길수록 조사·설계 투입 인원이 비선형으로 늘어나요.",
+                placeholder: "예: 20",
+            },
+            {
+                id: "철도유형", type: "choice",
+                ask: "철도유형을 선택해주세요.",
+                hint: "고속철도일수록 설계 난이도가 높아서 투입 인원에 더 큰 배율이 곱해져요.",
+                choices: [
+                    { label: "고속철도", value: "고속철도" },
+                    { label: "일반철도(복선)", value: "일반철도(복선)" },
+                    { label: "일반철도(단선)", value: "일반철도(단선)" },
+                ],
+            },
+            {
+                id: "공사성격", type: "choice",
+                ask: "공사성격을 선택해주세요.",
+                hint: "완전히 새로 놓는 '신설'보다 기존 선로를 고치는 '개량'일 때 배율이 더 커요(철도는 도로와 반대예요 — 기존 운행선 옆 공사라 제약이 많거든요).",
+                choices: [{ label: "신설", value: "신설" }, { label: "개량", value: "개량" }],
+            },
+            {
+                id: "지역특성", type: "choice",
+                ask: "지역특성을 선택해주세요.",
+                hint: "도시지역은 지장물·민원이 많아 일반부보다 배율이 높게 적용돼요.",
+                choices: [{ label: "일반부", value: "일반부" }, { label: "도시부", value: "도시부" }],
+            },
+            {
+                id: "BIM적용", type: "choice", condition: (a) => !RAILWAY_SIMPLE_STAGES.includes(a.단계),
+                ask: "BIM 설계를 적용하나요?",
+                hint: "BIM(3차원 모델 기반 설계)을 적용하면 항목별로 투입 인원 기준치 자체가 더 높게 책정돼 있고, BIM 적용 시에만 생기는 전용 업무(BEP 작성, 개방형 포맷 검토 등)도 추가돼요. 타당성조사·타당성조사및기본계획 단계는 품셈 원문에 BIM 구분이 없어 이 질문을 건너뛰었어요.",
+                choices: [{ label: "적용 안 함", value: false }, { label: "적용함", value: true }],
+            },
+            {
+                id: "교량있음", type: "choice",
+                ask: "구간 내 교량이 있나요?",
+                hint: "있다고 하시면 세부 내용을 몇 가지 더 여쭤볼게요.",
+                choices: [{ label: "없음", value: false }, { label: "있음", value: true }],
+            },
+            {
+                id: "교량개소_단순", type: "number", condition: (a) => a.교량있음 === true && RAILWAY_SIMPLE_STAGES.includes(a.단계),
+                ask: "교량은 총 몇 개소인가요?",
+                hint: "이 단계는 경간장 구분 없이 개소 수 하나만 봐요.",
+                placeholder: "예: 1",
+            },
+            {
+                id: "교량개소50", type: "number", condition: (a) => a.교량있음 === true && !RAILWAY_SIMPLE_STAGES.includes(a.단계),
+                ask: "경간장 50m 이상인 교량은 몇 개소인가요? (없으면 0)",
+                hint: "경간장(교각과 교각 사이 거리)이 길수록 설계가 까다로워서 가중치가 가장 높게 적용돼요.",
+                placeholder: "예: 1",
+            },
+            {
+                id: "교량연장50", type: "number", condition: (a) => a.교량있음 === true && !RAILWAY_SIMPLE_STAGES.includes(a.단계),
+                ask: "그 교량들의 연장 합계는 몇 100m인가요? (예: 150m면 1.5)",
+                placeholder: "예: 1.5",
+            },
+            {
+                id: "교량개소20to50", type: "number", condition: (a) => a.교량있음 === true && !RAILWAY_SIMPLE_STAGES.includes(a.단계),
+                ask: "경간장 20~50m 미만인 교량은 몇 개소인가요? (없으면 0)",
+                placeholder: "예: 0",
+            },
+            {
+                id: "교량연장20to50", type: "number", condition: (a) => a.교량있음 === true && !RAILWAY_SIMPLE_STAGES.includes(a.단계),
+                ask: "그 교량들의 연장 합계는 몇 100m인가요? (없으면 0)",
+                placeholder: "예: 0",
+            },
+            {
+                id: "교량개소20미만", type: "number", condition: (a) => a.교량있음 === true && !RAILWAY_SIMPLE_STAGES.includes(a.단계),
+                ask: "경간장 20m 미만인 교량은 몇 개소인가요? (없으면 0)",
+                placeholder: "예: 0",
+            },
+            {
+                id: "교량연장20미만", type: "number", condition: (a) => a.교량있음 === true && !RAILWAY_SIMPLE_STAGES.includes(a.단계),
+                ask: "그 교량들의 연장 합계는 몇 100m인가요? (없으면 0)",
+                placeholder: "예: 0",
+            },
+            {
+                id: "터널있음", type: "choice",
+                ask: "구간 내 터널이 있나요?",
+                choices: [{ label: "없음", value: false }, { label: "있음", value: true }],
+            },
+            {
+                id: "터널개소_단순", type: "number", condition: (a) => a.터널있음 === true && RAILWAY_SIMPLE_STAGES.includes(a.단계),
+                ask: "터널은 총 몇 개소인가요?",
+                hint: "이 단계는 방재등급 구분 없이 개소 수 하나만 봐요.",
+                placeholder: "예: 1",
+            },
+            {
+                id: "터널개소1", type: "number", condition: (a) => a.터널있음 === true && !RAILWAY_SIMPLE_STAGES.includes(a.단계),
+                ask: "방재등급 1등급인 터널은 몇 개소인가요? (없으면 0)",
+                hint: "방재등급이 높을수록(1등급) 피난·환기 등 안전설계 요구수준이 높아서 가중치가 가장 높게 적용돼요.",
+                placeholder: "예: 1",
+            },
+            {
+                id: "터널연장1", type: "number", condition: (a) => a.터널있음 === true && !RAILWAY_SIMPLE_STAGES.includes(a.단계),
+                ask: "그 터널들의 연장 합계는 몇 km인가요?",
+                placeholder: "예: 1",
+            },
+            {
+                id: "터널개소2", type: "number", condition: (a) => a.터널있음 === true && !RAILWAY_SIMPLE_STAGES.includes(a.단계),
+                ask: "방재등급 2등급인 터널은 몇 개소인가요? (없으면 0)",
+                placeholder: "예: 0",
+            },
+            {
+                id: "터널연장2", type: "number", condition: (a) => a.터널있음 === true && !RAILWAY_SIMPLE_STAGES.includes(a.단계),
+                ask: "그 터널들의 연장 합계는 몇 km인가요? (없으면 0)",
+                placeholder: "예: 0",
+            },
+            {
+                id: "터널개소3", type: "number", condition: (a) => a.터널있음 === true && !RAILWAY_SIMPLE_STAGES.includes(a.단계),
+                ask: "방재등급 3등급 이하인 터널은 몇 개소인가요? (없으면 0)",
+                placeholder: "예: 0",
+            },
+            {
+                id: "터널연장3", type: "number", condition: (a) => a.터널있음 === true && !RAILWAY_SIMPLE_STAGES.includes(a.단계),
+                ask: "그 터널들의 연장 합계는 몇 km인가요? (없으면 0)",
+                placeholder: "예: 0",
+            },
+            {
+                id: "연약지반있음", type: "choice", condition: (a) => !RAILWAY_SIMPLE_STAGES.includes(a.단계),
+                ask: "구간 내 연약지반 처리가 필요한가요?",
+                hint: "연약지반 항목은 기본설계·실시설계·기본설계및실시설계 단계 표에만 따로 있어요.",
+                choices: [{ label: "아니요", value: false }, { label: "네", value: true }],
+            },
+            {
+                id: "연약지반연장", type: "number",
+                condition: (a) => !RAILWAY_SIMPLE_STAGES.includes(a.단계) && a.연약지반있음 === true,
+                ask: "연약지반 구간 연장은 몇 km인가요?",
+                placeholder: "예: 0.5",
+            },
+            {
+                id: "과업기간일수", type: "number",
+                ask: "과업 수행 기간은 며칠인가요?",
+                hint: "착수일로부터 며칠 안에 끝내야 하는지를 과업지시서 예정공정표에 넣어드릴게요.",
+                placeholder: "예: 180",
+            },
+        ];
+
+        // ── 질문 대본 — 「건설엔지니어링 대가 등에 관한 기준」[별표1] 제3장 철도궤도분야 설계
+        // 3-1~3-3에 근거. yongyeok/functions/serviceBlueprint/railwayTrack/calc.js와 1:1 대응
+        // (2026-12-16). 철도(노반)과 달리 교량·터널 개념이 없고, 대신 궤도 종류(자갈/콘크리트)별
+        // 연장과 정거장 개소(여객용/화물용/도시철도용 + 일반철도시종착/도시철도시종착)를 물어본다.
+        // "기초열차운행(TPS) 적용 여부"는 실시설계·기본및실시설계 단계에만 있는 질문이다.
+        const RAILWAYTRACK_TPS_STAGES = ["실시설계", "기본및실시설계"];
+        const RAILWAYTRACK_QUESTIONS = [
+            {
+                id: "용역명", type: "text",
+                ask: "안녕하세요. AI채팅이 철도궤도 설계용역 산출내역서와 과업지시서 작성을 도와드릴게요.\n먼저, 이번 용역의 정식 명칭이 뭔가요?",
+                hint: "과업지시서 표지와 본문에 그대로 들어갑니다.",
+                placeholder: "예: OO선 철도건설사업 궤도 실시설계 용역",
+            },
+            {
+                id: "발주기관명", type: "text",
+                ask: "발주하시는 기관(또는 회사) 이름을 알려주세요.",
+                placeholder: "예: 국가철도공단",
+            },
+            {
+                id: "과업대상지", type: "text",
+                ask: "사업 대상지(노선 구간)를 알려주세요.",
+                placeholder: "예: OO역 ~ OO역 간",
+            },
+            {
+                id: "단계", type: "choice",
+                ask: "어느 설계단계인가요?",
+                choices: [
+                    { label: "기본설계", value: "기본설계" },
+                    { label: "실시설계", value: "실시설계" },
+                    { label: "기본및실시설계", value: "기본및실시설계" },
+                ],
+            },
+            {
+                id: "노선연장", type: "number",
+                ask: "노선연장은 몇 km인가요?",
+                hint: "이 숫자가 핵심입니다 — 길수록 설계 투입 인원이 비선형으로 늘어나요.",
+                placeholder: "예: 15",
+            },
+            {
+                id: "철도유형", type: "choice",
+                ask: "철도유형을 선택해주세요.",
+                choices: [
+                    { label: "고속철도", value: "고속철도" },
+                    { label: "일반철도(복선)", value: "일반철도(복선)" },
+                    { label: "일반철도(단선)", value: "일반철도(단선)" },
+                ],
+            },
+            {
+                id: "공사성격", type: "choice",
+                ask: "공사성격을 선택해주세요.",
+                choices: [{ label: "신설", value: "신설" }, { label: "개량", value: "개량" }],
+            },
+            {
+                id: "지역특성", type: "choice",
+                ask: "지역특성을 선택해주세요.",
+                choices: [{ label: "일반부", value: "일반부" }, { label: "도시부", value: "도시부" }],
+            },
+            {
+                id: "BIM적용", type: "choice",
+                ask: "BIM 설계를 적용하나요?",
+                hint: "BIM(3차원 모델 기반 설계)을 적용하면 항목별로 투입 인원 기준치 자체가 더 높게 책정돼 있고, BIM 적용 시에만 생기는 전용 업무(BEP 작성, 개방형 포맷 검토 등)도 추가돼요.",
+                choices: [{ label: "적용 안 함", value: false }, { label: "적용함", value: true }],
+            },
+            {
+                id: "자갈궤도연장", type: "number",
+                ask: "자갈궤도 구간 연장은 몇 km인가요? (없으면 0)",
+                hint: "자갈을 도상으로 쓰는 전통적인 궤도 방식이에요.",
+                placeholder: "예: 5",
+            },
+            {
+                id: "콘크리트궤도연장", type: "number",
+                ask: "콘크리트궤도 구간 연장은 몇 km인가요? (없으면 0)",
+                hint: "콘크리트 도상을 쓰는 방식으로, 고속철도 등에서 많이 써요.",
+                placeholder: "예: 10",
+            },
+            {
+                id: "궤도철거연장", type: "number",
+                ask: "기존 궤도를 철거하는 구간이 있다면 몇 km인가요? (없으면 0)",
+                placeholder: "예: 0",
+            },
+            {
+                id: "여객용정거장개소", type: "number",
+                ask: "여객용 정거장(시·종착역 제외)은 몇 개소인가요? (없으면 0)",
+                hint: "정거장 배선계획은 시·종착역을 제외한 정거장만 센 개소예요.",
+                placeholder: "예: 2",
+            },
+            {
+                id: "화물용정거장개소", type: "number",
+                ask: "화물용(또는 여객+화물 겸용) 정거장은 몇 개소인가요? (없으면 0)",
+                placeholder: "예: 0",
+            },
+            {
+                id: "도시철도정거장개소", type: "number",
+                ask: "도시철도(도시형 전동차) 정거장은 몇 개소인가요? (없으면 0)",
+                placeholder: "예: 0",
+            },
+            {
+                id: "일반철도시종착개소", type: "number",
+                ask: "일반철도 시·종착역은 몇 개소인가요? (없으면 0)",
+                hint: "차량기지·화물기지 기능이 포함된 중간역도 시종착역 배선계획에 포함해서 세어주세요.",
+                placeholder: "예: 2",
+            },
+            {
+                id: "도시철도시종착개소", type: "number",
+                ask: "도시철도 시·종착역은 몇 개소인가요? (없으면 0)",
+                placeholder: "예: 0",
+            },
+            {
+                id: "TPS적용", type: "choice", condition: (a) => RAILWAYTRACK_TPS_STAGES.includes(a.단계),
+                ask: "기초 열차운행(TPS) 계획을 이번 과업에 포함하나요?",
+                hint: "포함하면 '기초열차운행(TPS)' 업무 항목이 활성화돼요. 기본설계 단계는 품셈 원문에 이 항목 자체가 없어 질문을 건너뛰었어요.",
+                choices: [{ label: "포함 안 함", value: false }, { label: "포함함", value: true }],
+            },
+            {
+                id: "과업기간일수", type: "number",
+                ask: "과업 수행 기간은 며칠인가요?",
+                hint: "착수일로부터 며칠 안에 끝내야 하는지를 과업지시서 예정공정표에 넣어드릴게요.",
+                placeholder: "예: 180",
+            },
+        ];
+
+        // ── 질문 대본 — 「건설엔지니어링 대가 등에 관한 기준」[별표1] 제4장 항만분야 설계
+        // 4-1~4-5에 근거. yongyeok/functions/serviceBlueprint/port/calc.js와 1:1 대응(2026-12-16).
+        // road/railway류와 달리 "노선연장" 대신 "과업대상면적"이 기본 축이고, 보정계수 축(지역
+        // 선택지·기본계획성격·공사성격·수심)이 단계별로 다르게 나타난다 — condition으로 분기.
+        const PORT_NO_DETAIL_STAGES = ["타당성조사"]; // 방파제·호안을 따로 설계하지 않는 단계
+        const PORT_LATE_STAGES = ["기본설계", "실시설계", "기본및실시설계"]; // 공사성격·수심·매몰및침식 질문이 있는 단계
+        const PORT_FULL_REVIEW_STAGES = ["실시설계", "기본및실시설계"]; // 각종성과검토 4종 전부 있는 단계
+        const PORT_QUESTIONS = [
+            {
+                id: "용역명", type: "text",
+                ask: "안녕하세요. AI채팅이 항만 설계용역 산출내역서와 과업지시서 작성을 도와드릴게요.\n먼저, 이번 용역의 정식 명칭이 뭔가요?",
+                hint: "과업지시서 표지와 본문에 그대로 들어갑니다.",
+                placeholder: "예: OO항 방파제 축조공사 기본설계 용역",
+            },
+            {
+                id: "발주기관명", type: "text",
+                ask: "발주하시는 기관(또는 회사) 이름을 알려주세요.",
+                placeholder: "예: 지방해양수산청",
+            },
+            {
+                id: "과업대상지", type: "text",
+                ask: "사업 대상지를 알려주세요.",
+                placeholder: "예: OO항 일원",
+            },
+            {
+                id: "단계", type: "choice",
+                ask: "어느 설계단계인가요?",
+                hint: "항만은 타당성조사와 기본설계 사이에 '기본계획' 단계가 따로 있어요(도로·철도와 다른 점이에요).",
+                choices: [
+                    { label: "타당성조사", value: "타당성조사" },
+                    { label: "기본계획", value: "기본계획" },
+                    { label: "기본설계", value: "기본설계" },
+                    { label: "실시설계", value: "실시설계" },
+                    { label: "기본및실시설계", value: "기본및실시설계" },
+                ],
+            },
+            {
+                id: "과업대상면적", type: "number",
+                ask: "과업대상면적은 몇 ㎡인가요?",
+                hint: "이 숫자가 핵심입니다 — 넓을수록 조사·설계 투입 인원이 비선형으로 늘어나요.",
+                placeholder: "예: 80000",
+            },
+            {
+                id: "항만유형", type: "choice",
+                ask: "이번 사업의 항만유형(주된 시설 종류)을 선택해주세요.",
+                hint: "시설 종류별로 투입 인원 배율이 크게 달라요 — 컨테이너 특수부두가 가장 높고, 준설·매립은 가장 낮아요.",
+                choices: [
+                    { label: "소형선부두", value: "소형선부두" },
+                    { label: "일반부두(5만톤이상)", value: "일반부두(5만톤이상)" },
+                    { label: "일반부두(5만톤미만)", value: "일반부두(5만톤미만)" },
+                    { label: "특수부두(컨테이너4천TEU이상)", value: "특수부두(컨테이너4천TEU이상)" },
+                    { label: "특수부두(컨테이너4천TEU미만)", value: "특수부두(컨테이너4천TEU미만)" },
+                    { label: "돌핀", value: "돌핀" },
+                    { label: "기타특수부두(자동차,여객)", value: "기타특수부두(자동차,여객)" },
+                    { label: "방파제", value: "방파제" },
+                    { label: "호안(침식,접속,가호안등)", value: "호안(침식,접속,가호안등)" },
+                    { label: "기타외곽시설", value: "기타외곽시설" },
+                    { label: "준설및매립(항로준설,투기장)", value: "준설및매립(항로준설,투기장)" },
+                    { label: "배후부지", value: "배후부지" },
+                ],
+            },
+            {
+                id: "지역", type: "choice", condition: (a) => PORT_NO_DETAIL_STAGES.includes(a.단계) || a.단계 === "기본계획",
+                ask: "지역을 선택해주세요.",
+                choices: [{ label: "동해", value: "동해" }, { label: "서해", value: "서해" }, { label: "남해", value: "남해" }],
+            },
+            {
+                id: "지역", type: "choice", condition: (a) => !PORT_NO_DETAIL_STAGES.includes(a.단계) && a.단계 !== "기본계획",
+                ask: "지역을 선택해주세요.",
+                hint: "기본설계 단계부터는 '기타도서지역(제주도 제외)' 구분이 추가돼요.",
+                choices: [
+                    { label: "동해", value: "동해" }, { label: "서해", value: "서해" }, { label: "남해", value: "남해" },
+                    { label: "기타도서지역(제주도제외)", value: "기타도서지역(제주도제외)" },
+                ],
+            },
+            {
+                id: "기본계획성격", type: "choice", condition: (a) => a.단계 === "기본계획",
+                ask: "신항인가요, 기존항 개량인가요?",
+                choices: [{ label: "신항", value: "신항" }, { label: "기존항", value: "기존항" }],
+            },
+            {
+                id: "공사성격", type: "choice", condition: (a) => PORT_LATE_STAGES.includes(a.단계),
+                ask: "공사성격을 선택해주세요.",
+                choices: [{ label: "신설", value: "신설" }, { label: "재개발", value: "재개발" }, { label: "보수·보강", value: "보수·보강" }],
+            },
+            {
+                id: "수심", type: "choice", condition: (a) => PORT_LATE_STAGES.includes(a.단계),
+                ask: "설계수심은 어느 구간인가요?",
+                hint: "수심이 깊을수록 시공 난이도가 높아져서 배율이 커져요.",
+                choices: [
+                    { label: "5m 이하", value: "5m이하" },
+                    { label: "5m 초과 ~ 10m 이하", value: "5m초과~10m이하" },
+                    { label: "10m 초과 ~ 15m 이하", value: "10m초과~15m이하" },
+                    { label: "15m 초과 ~ 20m 이하", value: "15m초과~20m이하" },
+                    { label: "20m 초과", value: "20m초과" },
+                ],
+            },
+            {
+                id: "접안시설연장", type: "number",
+                ask: "접안시설(선박이 접안하는 안벽·잔교 등) 연장은 몇 m인가요? (없으면 0)",
+                placeholder: "예: 300",
+            },
+            {
+                id: "시설연장", type: "number", condition: (a) => PORT_NO_DETAIL_STAGES.includes(a.단계),
+                ask: "방파제·접안시설·호안을 합한 전체 시설연장은 몇 m인가요?",
+                hint: "타당성조사 단계는 방파제·호안을 따로 설계하지 않아 전체 합계로만 여쭤봐요.",
+                placeholder: "예: 900",
+            },
+            {
+                id: "방파제연장", type: "number", condition: (a) => !PORT_NO_DETAIL_STAGES.includes(a.단계),
+                ask: "방파제 연장은 몇 m인가요? (없으면 0)",
+                placeholder: "예: 400",
+            },
+            {
+                id: "호안연장", type: "number", condition: (a) => !PORT_NO_DETAIL_STAGES.includes(a.단계),
+                ask: "호안 연장은 몇 m인가요? (없으면 0)",
+                placeholder: "예: 200",
+            },
+            {
+                id: "연약지반면적", type: "number", condition: (a) => !PORT_NO_DETAIL_STAGES.includes(a.단계),
+                ask: "연약지반 개량이 필요한 면적은 몇 ㎡인가요? (없으면 0)",
+                placeholder: "예: 15000",
+            },
+            {
+                id: "항만수역시설면적", type: "number", condition: (a) => !PORT_NO_DETAIL_STAGES.includes(a.단계),
+                ask: "항만 수역시설(박지·선회장 등) 면적은 몇 ㎡인가요? (없으면 0)",
+                placeholder: "예: 5000",
+            },
+            {
+                id: "항로준설수역시설면적", type: "number", condition: (a) => !PORT_NO_DETAIL_STAGES.includes(a.단계),
+                ask: "항로준설 수역시설(준설·매립 포함) 면적은 몇 ㎡인가요? (없으면 0)",
+                placeholder: "예: 30000",
+            },
+            {
+                id: "배후부지면적", type: "number", condition: (a) => !PORT_NO_DETAIL_STAGES.includes(a.단계),
+                ask: "배후부지(항만 배후 단지) 면적은 몇 ㎡인가요? (없으면 0)",
+                placeholder: "예: 60000",
+            },
+            {
+                id: "매몰및침식대책시설연장", type: "number", condition: (a) => PORT_LATE_STAGES.includes(a.단계),
+                ask: "매몰 및 침식대책시설 연장은 몇 m인가요? (없으면 0)",
+                placeholder: "예: 100",
+            },
+            {
+                id: "해양공간적정성평가적용", type: "choice", condition: (a) => PORT_LATE_STAGES.includes(a.단계),
+                ask: "해양공간 적정성 평가를 이번 과업에서 수행하나요?",
+                hint: "해당 없으면 '아니요'를 선택하세요 — 품셈 원문에 '해당업무를 수행하는 경우에만 산정'이라고 명시돼 있어요.",
+                choices: [{ label: "아니요", value: false }, { label: "네", value: true }],
+            },
+            {
+                id: "해역이용협의적용", type: "choice", condition: (a) => PORT_FULL_REVIEW_STAGES.includes(a.단계),
+                ask: "해역이용협의 지원 및 검토를 이번 과업에서 수행하나요?",
+                choices: [{ label: "아니요", value: false }, { label: "네", value: true }],
+            },
+            {
+                id: "교통영향평가적용", type: "choice", condition: (a) => PORT_FULL_REVIEW_STAGES.includes(a.단계),
+                ask: "교통영향평가 성과검토를 이번 과업에서 수행하나요?",
+                choices: [{ label: "아니요", value: false }, { label: "네", value: true }],
+            },
+            {
+                id: "해상교통안전성평가적용", type: "choice", condition: (a) => PORT_FULL_REVIEW_STAGES.includes(a.단계),
+                ask: "해상교통 안전성 평가 성과검토를 이번 과업에서 수행하나요?",
+                choices: [{ label: "아니요", value: false }, { label: "네", value: true }],
+            },
+            {
+                id: "과업기간일수", type: "number",
+                ask: "과업 수행 기간은 며칠인가요?",
+                hint: "착수일로부터 며칠 안에 끝내야 하는지를 과업지시서 예정공정표에 넣어드릴게요.",
+                placeholder: "예: 180",
+            },
+        ];
+
+        // ── 질문 대본 — 「건설엔지니어링 대가 등에 관한 기준」[별표1] 제5장 하천분야 설계
+        // 5-1~5-2에 근거. yongyeok/functions/serviceBlueprint/river/calc.js와 1:1 대응(2026-12-16).
+        // **이 바구니는 "단계" 선택이 아니라 "유형" 선택이다** — 하천개수실시설계·생태하천실시설계
+        // 둘 다 "실시설계" 한 단계뿐이고 사업 성격 자체가 다르다(치수 목적 vs 환경·생태 복원 목적).
+        const RIVER_TYPE_LABELS = { channel: "하천개수실시설계", eco: "생태하천실시설계" };
+        const RIVER_QUESTIONS = [
+            {
+                id: "용역명", type: "text",
+                ask: "안녕하세요. AI채팅이 하천 설계용역 산출내역서와 과업지시서 작성을 도와드릴게요.\n먼저, 이번 용역의 정식 명칭이 뭔가요?",
+                hint: "과업지시서 표지와 본문에 그대로 들어갑니다.",
+                placeholder: "예: OO천 정비사업 실시설계 용역",
+            },
+            {
+                id: "발주기관명", type: "text",
+                ask: "발주하시는 기관(또는 회사) 이름을 알려주세요.",
+                placeholder: "예: OO시청",
+            },
+            {
+                id: "과업대상지", type: "text",
+                ask: "사업 대상지(하천 구간)를 알려주세요.",
+                placeholder: "예: OO천 OO교 ~ OO교 구간",
+            },
+            {
+                id: "유형", type: "choice",
+                ask: "어느 유형인가요?",
+                hint: "하천개수실시설계는 치수(홍수 방어) 목적의 제방·호안 축조이고, 생태하천실시설계는 환경·생태·친수 기능 복원이 목적이에요. 둘 다 '실시설계' 단계라 단계 선택이 아니라 유형 선택이에요.",
+                choices: [
+                    { label: "하천개수실시설계", value: "하천개수실시설계" },
+                    { label: "생태하천실시설계", value: "생태하천실시설계" },
+                ],
+            },
+            {
+                id: "축제축보연장_channel", type: "number", condition: (a) => a.유형 === "하천개수실시설계",
+                ask: "축제(축보)연장은 몇 km인가요?",
+                hint: "이 숫자가 핵심입니다 — 제방·호안을 새로 쌓는 구간의 총 길이예요.",
+                placeholder: "예: 8",
+            },
+            {
+                id: "하천연장", type: "number", condition: (a) => a.유형 === "생태하천실시설계",
+                ask: "하천연장(사업 대상 전체 구간)은 몇 km인가요?",
+                hint: "이 숫자가 핵심입니다.",
+                placeholder: "예: 10",
+            },
+            {
+                id: "축제축보연장_eco", type: "number", condition: (a) => a.유형 === "생태하천실시설계",
+                ask: "그중 제방·호안을 새로 설계하는 구간(축제·축보연장)은 몇 km인가요? (없으면 0)",
+                placeholder: "예: 3",
+            },
+            {
+                id: "지역특성", type: "choice",
+                ask: "지역특성을 선택해주세요.",
+                hint: "도심지는 산지·농경지보다 배율이 높게 적용돼요.",
+                choices: [{ label: "산지, 농경지", value: "산지,농경지" }, { label: "도심지", value: "도심지" }],
+            },
+            {
+                id: "하천등급", type: "choice",
+                ask: "하천등급을 선택해주세요.",
+                choices: [{ label: "국가하천", value: "국가하천" }, { label: "지방하천", value: "지방하천" }],
+            },
+            {
+                id: "연약지반있음", type: "choice",
+                ask: "연약지반 구간이 있나요?",
+                choices: [{ label: "아니요", value: false }, { label: "네", value: true }],
+            },
+            {
+                id: "연약지반연장", type: "number", condition: (a) => a.유형 === "하천개수실시설계" && a.연약지반있음 === true,
+                ask: "연약지반 구간 연장은 몇 km인가요?",
+                placeholder: "예: 2",
+            },
+            {
+                id: "기본계획경과년수", type: "choice",
+                ask: "기본계획이 수립된 지 얼마나 지났나요?",
+                hint: "오래될수록 재검토할 내용이 많아져서 배율이 높아져요.",
+                choices: [
+                    { label: "2년 미만", value: "2년미만" },
+                    { label: "2년 이상 5년 미만", value: "2년이상5년미만" },
+                    { label: "5년 이상", value: "5년이상" },
+                ],
+            },
+            {
+                id: "기본계획변경있음", type: "choice",
+                ask: "이번 과업에 기본계획 변경 업무가 공식적으로 포함되나요?",
+                choices: [{ label: "아니요", value: false }, { label: "네", value: true }],
+            },
+            {
+                id: "교량있음", type: "choice",
+                ask: "구간 내 교량이 있나요?",
+                hint: "있다고 하시면 통과하천 등급과 도로성격별로 몇 가지 더 여쭤볼게요.",
+                choices: [{ label: "없음", value: false }, { label: "있음", value: true }],
+            },
+            {
+                id: "교량연장A", type: "number", condition: (a) => a.교량있음 === true,
+                ask: "국가하천을 지나며 지방도(2차로 이상)인 교량의 연장 합계는 몇 100m인가요? (예: 150m면 1.5, 없으면 0)",
+                placeholder: "예: 1.5",
+            },
+            {
+                id: "교량개소A", type: "number", condition: (a) => a.교량있음 === true,
+                ask: "위(국가하천·지방도 2차로이상) 교량은 몇 개소인가요? (없으면 0)",
+                placeholder: "예: 1",
+            },
+            {
+                id: "교량연장B", type: "number", condition: (a) => a.교량있음 === true,
+                ask: "국가하천을 지나며 군도(2차로 이하)인 교량의 연장 합계는 몇 100m인가요? (없으면 0)",
+                placeholder: "예: 0",
+            },
+            {
+                id: "교량개소B", type: "number", condition: (a) => a.교량있음 === true,
+                ask: "위(국가하천·군도 2차로이하) 교량은 몇 개소인가요? (없으면 0)",
+                placeholder: "예: 0",
+            },
+            {
+                id: "교량연장C", type: "number", condition: (a) => a.교량있음 === true,
+                ask: "지방하천 이하를 지나며 지방도(2차로 이상)인 교량의 연장 합계는 몇 100m인가요? (없으면 0)",
+                placeholder: "예: 0",
+            },
+            {
+                id: "교량개소C", type: "number", condition: (a) => a.교량있음 === true,
+                ask: "위(지방하천이하·지방도 2차로이상) 교량은 몇 개소인가요? (없으면 0)",
+                placeholder: "예: 0",
+            },
+            {
+                id: "교량연장D", type: "number", condition: (a) => a.교량있음 === true,
+                ask: "지방하천 이하를 지나며 군도(2차로 이하)인 교량의 연장 합계는 몇 100m인가요? (없으면 0)",
+                placeholder: "예: 0",
+            },
+            {
+                id: "교량개소D", type: "number", condition: (a) => a.교량있음 === true,
+                ask: "위(지방하천이하·군도 2차로이하) 교량은 몇 개소인가요? (없으면 0)",
+                placeholder: "예: 0",
+            },
+            {
+                id: "과업기간일수", type: "number",
+                ask: "과업 수행 기간은 며칠인가요?",
+                hint: "착수일로부터 며칠 안에 끝내야 하는지를 과업지시서 예정공정표에 넣어드릴게요.",
+                placeholder: "예: 180",
+            },
+        ];
+
+        // ── 질문 대본 — 「건설엔지니어링 대가 등에 관한 기준」[별표1] 제6장 댐분야 설계 6-1~6-4에
+        // 근거. yongyeok/functions/serviceBlueprint/dam/calc.js와 1:1 대응(2026-12-16). 타당성조사와
+        // 기본설계 사이에 "기본계획"이 별도 단계로 있다는 점이 항만과 비슷하다.
+        const DAM_STAGE_LABELS = { feasibility: "타당성조사", basic_plan: "기본계획", basic: "기본설계", detail: "실시설계" };
+        const DAM_QUESTIONS = [
+            {
+                id: "용역명", type: "text",
+                ask: "안녕하세요. AI채팅이 댐 설계용역 산출내역서와 과업지시서 작성을 도와드릴게요.\n먼저, 이번 용역의 정식 명칭이 뭔가요?",
+                hint: "과업지시서 표지와 본문에 그대로 들어갑니다.",
+                placeholder: "예: OO댐 건설사업 기본설계 용역",
+            },
+            {
+                id: "발주기관명", type: "text",
+                ask: "발주하시는 기관(또는 회사) 이름을 알려주세요.",
+                placeholder: "예: 한국수자원공사",
+            },
+            {
+                id: "과업대상지", type: "text",
+                ask: "사업 대상지를 알려주세요.",
+                placeholder: "예: OO군 OO면 OO리 일원",
+            },
+            {
+                id: "단계", type: "choice",
+                ask: "어느 설계단계인가요?",
+                hint: "댐도 항만처럼 타당성조사와 기본설계 사이에 '기본계획' 단계가 따로 있어요.",
+                choices: [
+                    { label: "타당성조사", value: "타당성조사" },
+                    { label: "기본계획", value: "기본계획" },
+                    { label: "기본설계", value: "기본설계" },
+                    { label: "실시설계", value: "실시설계" },
+                ],
+            },
+            {
+                id: "유역면적", type: "number",
+                ask: "유역면적은 몇 km²인가요?",
+                hint: "댐 상류 쪽에서 물이 모여드는 전체 면적이에요. 조사·계획 단계 투입인원을 좌우하는 핵심 숫자예요.",
+                placeholder: "예: 500",
+            },
+            {
+                id: "댐높이", type: "number",
+                ask: "댐높이는 몇 m인가요?",
+                hint: "설계 단계 투입인원을 좌우하는 핵심 숫자예요.",
+                placeholder: "예: 80",
+            },
+            {
+                id: "저수용량", type: "number",
+                ask: "저수용량은 몇 천만톤인가요? (예: 5억톤이면 50)",
+                hint: "댐이 담을 수 있는 물의 총량이에요. 계획·설계·성과품 전반에 걸쳐 핵심 숫자예요.",
+                placeholder: "예: 50",
+            },
+            {
+                id: "건축면적", type: "number",
+                ask: "관리사무소 등 건축시설의 연면적은 몇 ㎡인가요? (없으면 0)",
+                placeholder: "예: 3000",
+            },
+            {
+                id: "진입도로연장", type: "number",
+                ask: "진입도로 연장은 몇 km인가요? (없으면 0)",
+                placeholder: "예: 3",
+            },
+            {
+                id: "시설용량", type: "number",
+                ask: "발전시설 용량은 몇 kw인가요? (발전 계획이 없으면 0)",
+                placeholder: "예: 2500",
+            },
+            {
+                id: "댐형식", type: "choice",
+                ask: "댐형식을 선택해주세요.",
+                hint: "형식별로 설계 난이도가 달라서 배율이 달라요.",
+                choices: [
+                    { label: "필댐", value: "필댐" },
+                    { label: "CFRD(표면차수벽형 석괴댐)", value: "CFRD" },
+                    { label: "콘크리트댐(복합댐)", value: "콘크리트댐(복합댐)" },
+                ],
+            },
+            {
+                id: "여수로형식", type: "choice",
+                ask: "여수로형식을 선택해주세요.",
+                choices: [
+                    { label: "필댐, CFRD", value: "필댐,CFRD" },
+                    { label: "콘크리트댐(복합댐)", value: "콘크리트댐(복합댐)" },
+                ],
+            },
+            {
+                id: "경과년수", type: "choice",
+                ask: "직전 단계(예비타당성조사 또는 기본계획)가 수립된 지 얼마나 지났나요?",
+                hint: "오래될수록 재검토할 내용이 많아져서 배율이 높아져요.",
+                choices: [
+                    { label: "2년 미만", value: "2년미만" },
+                    { label: "2년 이상 5년 미만", value: "2년이상5년미만" },
+                    { label: "5년 이상", value: "5년이상" },
+                ],
+            },
+            {
+                id: "댐연장", type: "choice",
+                ask: "댐 마루 길이(댐연장)는 어느 구간인가요?",
+                choices: [
+                    { label: "300m 이하", value: "300m이하" },
+                    { label: "300m 초과 ~ 500m 이하", value: "300m초과~500m이하" },
+                    { label: "500m 초과", value: "500m초과" },
+                ],
+            },
+            {
+                id: "과업기간일수", type: "number",
+                ask: "과업 수행 기간은 며칠인가요?",
+                hint: "착수일로부터 며칠 안에 끝내야 하는지를 과업지시서 예정공정표에 넣어드릴게요.",
+                placeholder: "예: 240",
+            },
+        ];
+
         // ── 질문 대본 — 산업통상자원부 고시 [24년 공표] 「조경 설계 표준품셈」에 근거.
         // yongyeok/functions/serviceBlueprint/landscape/calc.js와 1:1 대응(2026-12-13).
         // BF예비인증만 입력 모양이 통째로 다르다(성격·난이도 대신 공원유형·시설면적) — condition으로
@@ -1109,6 +1850,106 @@
             return base;
         }
 
+        function buildRailwayEngineInput(a) {
+            const 단순단계 = RAILWAY_SIMPLE_STAGES.includes(a.단계);
+            const base = {
+                단계: a.단계,
+                노선연장: a.노선연장, 철도유형: a.철도유형, 공사성격: a.공사성격, 지역특성: a.지역특성,
+                교량있음: a.교량있음, 터널있음: a.터널있음,
+            };
+            if (단순단계) {
+                base.교량개소 = a.교량개소_단순 || 0;
+                base.터널개소 = a.터널개소_단순 || 0;
+            } else {
+                base.BIM적용 = a.BIM적용;
+                base.교량연장 = { A50: a.교량연장50 || 0, B20to50: a.교량연장20to50 || 0, C20under: a.교량연장20미만 || 0 };
+                base.교량개소 = { D50: a.교량개소50 || 0, E20to50: a.교량개소20to50 || 0, F20under: a.교량개소20미만 || 0 };
+                base.터널연장 = { G1: a.터널연장1 || 0, H2: a.터널연장2 || 0, I3: a.터널연장3 || 0 };
+                base.터널개소 = { J1: a.터널개소1 || 0, K2: a.터널개소2 || 0, L3: a.터널개소3 || 0 };
+                base.연약지반연장 = a.연약지반있음 ? (a.연약지반연장 || 0) : 0;
+            }
+            return base;
+        }
+
+        function buildRailwayTrackEngineInput(a) {
+            const base = {
+                단계: a.단계,
+                노선연장: a.노선연장, 철도유형: a.철도유형, 공사성격: a.공사성격, 지역특성: a.지역특성,
+                BIM적용: a.BIM적용,
+                자갈궤도연장: a.자갈궤도연장 || 0, 콘크리트궤도연장: a.콘크리트궤도연장 || 0, 궤도철거연장: a.궤도철거연장 || 0,
+                여객용정거장개소: a.여객용정거장개소 || 0, 화물용정거장개소: a.화물용정거장개소 || 0, 도시철도정거장개소: a.도시철도정거장개소 || 0,
+                일반철도시종착개소: a.일반철도시종착개소 || 0, 도시철도시종착개소: a.도시철도시종착개소 || 0,
+            };
+            if (RAILWAYTRACK_TPS_STAGES.includes(a.단계)) {
+                base.TPS적용 = a.TPS적용;
+            }
+            return base;
+        }
+
+        function buildPortEngineInput(a) {
+            const base = {
+                단계: a.단계,
+                과업대상면적: a.과업대상면적, 항만유형: a.항만유형, 지역: a.지역,
+                접안시설연장: a.접안시설연장 || 0,
+            };
+            if (PORT_NO_DETAIL_STAGES.includes(a.단계)) {
+                base.시설연장 = a.시설연장 || 0;
+            } else {
+                base.방파제연장 = a.방파제연장 || 0;
+                base.호안연장 = a.호안연장 || 0;
+                base.연약지반면적 = a.연약지반면적 || 0;
+                base.항만수역시설면적 = a.항만수역시설면적 || 0;
+                base.항로준설수역시설면적 = a.항로준설수역시설면적 || 0;
+                base.배후부지면적 = a.배후부지면적 || 0;
+            }
+            if (a.단계 === "기본계획") base.기본계획성격 = a.기본계획성격;
+            if (PORT_LATE_STAGES.includes(a.단계)) {
+                base.공사성격 = a.공사성격;
+                base.수심 = a.수심;
+                base.매몰및침식대책시설연장 = a.매몰및침식대책시설연장 || 0;
+                base.해양공간적정성평가적용 = a.해양공간적정성평가적용;
+            }
+            if (PORT_FULL_REVIEW_STAGES.includes(a.단계)) {
+                base.해역이용협의적용 = a.해역이용협의적용;
+                base.교통영향평가적용 = a.교통영향평가적용;
+                base.해상교통안전성평가적용 = a.해상교통안전성평가적용;
+            }
+            return base;
+        }
+
+        function buildRiverEngineInput(a) {
+            const base = {
+                유형: a.유형,
+                지역특성: a.지역특성, 하천등급: a.하천등급,
+                연약지반있음: a.연약지반있음,
+                기본계획경과년수: a.기본계획경과년수, 기본계획변경있음: a.기본계획변경있음,
+                교량있음: a.교량있음,
+            };
+            if (a.유형 === "하천개수실시설계") {
+                base.축제축보연장 = a.축제축보연장_channel;
+                base.연약지반연장 = a.연약지반있음 ? (a.연약지반연장 || 0) : 0;
+            } else {
+                base.하천연장 = a.하천연장;
+                base.축제축보연장 = a.축제축보연장_eco || 0;
+            }
+            if (a.교량있음) {
+                base.교량연장A = a.교량연장A || 0; base.교량개소A = a.교량개소A || 0;
+                base.교량연장B = a.교량연장B || 0; base.교량개소B = a.교량개소B || 0;
+                base.교량연장C = a.교량연장C || 0; base.교량개소C = a.교량개소C || 0;
+                base.교량연장D = a.교량연장D || 0; base.교량개소D = a.교량개소D || 0;
+            }
+            return base;
+        }
+
+        function buildDamEngineInput(a) {
+            return {
+                단계: a.단계,
+                유역면적: a.유역면적 || 0, 댐높이: a.댐높이, 저수용량: a.저수용량,
+                건축면적: a.건축면적 || 0, 진입도로연장: a.진입도로연장 || 0, 시설용량: a.시설용량 || 0,
+                댐형식: a.댐형식, 여수로형식: a.여수로형식, 경과년수: a.경과년수, 댐연장: a.댐연장,
+            };
+        }
+
         const SERVICES = {
             environment: {
                 label: "소규모 환경영향평가",
@@ -1116,6 +1957,7 @@
                 questions: ENV_QUESTIONS,
                 calcFn: calculateEnvironmentalFee,
                 genFn: generateEnvironmentalDocuments,
+                previewFn: previewEnvironmentDirective,
                 buildCalcInput: (a) => ({ area: a.area, corrections: { 가: a.보정가, 나: a.보정나, 다: a.보정다, 라: a.보정라 } }),
                 buildGenInput: (a) => ({
                     용역명: a.용역명, 발주기관명: a.발주기관명, 과업대상지: a.과업대상지,
@@ -1130,6 +1972,7 @@
                 questions: TRAFFIC_QUESTIONS,
                 calcFn: calculateTrafficImpactFee,
                 genFn: generateTrafficImpactDocuments,
+                previewFn: previewTrafficDirective,
                 buildCalcInput: (a) => ({
                     사업면적: a.사업면적, 건축물용도: a.건축물용도, region: a.region, 약식: a.약식,
                     optionalFlags: {
@@ -1154,6 +1997,7 @@
                 questions: PIPECLEANING_QUESTIONS,
                 calcFn: calculatePipeCleaningFee,
                 genFn: generatePipeCleaningDocuments,
+                previewFn: previewPipeCleaningDirective,
                 buildCalcInput: (a) => ({ 세척연장: a.세척연장, 관경: a.관경, 적용공법: a.적용공법 }),
                 buildGenInput: (a) => ({
                     용역명: a.용역명, 발주기관명: a.발주기관명, 과업대상지: a.과업대상지,
@@ -1169,6 +2013,7 @@
                 questions: POST_EIA_QUESTIONS,
                 calcFn: calculatePostEnvironmentalMonitoringFee,
                 genFn: generatePostEnvironmentalMonitoringDocuments,
+                previewFn: previewPostEiaDirective,
                 buildCalcInput: (a) => ({
                     사업유형: a.사업유형, 진행단계: a.진행단계, 업종코드: a.업종코드,
                     대상면적: a.대상면적, 신설길이: a.신설길이, 확장길이: a.확장길이,
@@ -1189,6 +2034,7 @@
                 questions: DFS_QUESTIONS,
                 calcFn: calculateDesignSafetyReviewFee,
                 genFn: generateDesignSafetyReviewDocuments,
+                previewFn: previewDfsDirective,
                 buildCalcInput: (a) => ({ 분야: a.분야, 공사비: a.공사비, 시설물유형ID: a.시설물유형ID, 교육협의횟수: a.교육협의횟수 }),
                 buildGenInput: (a) => ({
                     용역명: a.용역명, 발주기관명: a.발주기관명, 과업대상지: a.과업대상지, 과업기간일수: a.과업기간일수,
@@ -1203,6 +2049,7 @@
                 questions: WATERWORKS_QUESTIONS,
                 calcFn: calculateWaterworksFee,
                 genFn: generateWaterworksDocuments,
+                previewFn: previewWaterworksDirective,
                 buildCalcInput: (a) => ({
                     단계: a.단계,
                     취수용량: a.취수용량 || 0, 정수용량: a.정수용량 || 0, 고도처리용량: a.고도처리용량 || 0,
@@ -1227,6 +2074,7 @@
                 questions: ROAD_QUESTIONS,
                 calcFn: calculateRoadFee,
                 genFn: generateRoadDocuments,
+                previewFn: previewRoadDirective,
                 buildCalcInput: (a) => buildRoadEngineInput(a),
                 buildGenInput: (a) => ({
                     용역명: a.용역명, 발주기관명: a.발주기관명, 과업대상지: a.과업대상지, 과업기간일수: a.과업기간일수,
@@ -1235,12 +2083,88 @@
                 fileSuffix: "도로",
                 supportsExtraRequirements: false, // 과업지시서 추가조항 삽입(anchor) 기능은 이 바구니엔 아직 없음
             },
+            railway: {
+                label: "철도(노반)(타당성조사·타당성조사및기본계획·기본설계·실시설계·기본설계및실시설계)",
+                설명: "철도 노반(선로 아래 토목구조물)을 신설하거나 개량하는 설계 용역. 설계 단계 중 하나를 고르면 그 단계에 맞는 질문만 물어보고, 노선연장·교량·터널 포함 여부 기준으로 산정.",
+                questions: RAILWAY_QUESTIONS,
+                calcFn: calculateRailwayFee,
+                genFn: generateRailwayDocuments,
+                previewFn: previewRailwayDirective,
+                buildCalcInput: (a) => buildRailwayEngineInput(a),
+                buildGenInput: (a) => ({
+                    용역명: a.용역명, 발주기관명: a.발주기관명, 과업대상지: a.과업대상지, 과업기간일수: a.과업기간일수,
+                    ...buildRailwayEngineInput(a),
+                }),
+                fileSuffix: "철도노반",
+                supportsExtraRequirements: false, // 과업지시서 추가조항 삽입(anchor) 기능은 이 바구니엔 아직 없음
+            },
+            railwayTrack: {
+                label: "철도궤도(기본설계·실시설계·기본및실시설계)",
+                설명: "철도 궤도(레일·침목 등 선로구조물)를 신설하거나 개량하는 설계 용역. 설계 단계 중 하나를 고르면 그 단계에 맞는 질문만 물어보고, 노선연장·궤도종류별 연장·정거장 개소 기준으로 산정.",
+                questions: RAILWAYTRACK_QUESTIONS,
+                calcFn: calculateRailwayTrackFee,
+                genFn: generateRailwayTrackDocuments,
+                previewFn: previewRailwayTrackDirective,
+                buildCalcInput: (a) => buildRailwayTrackEngineInput(a),
+                buildGenInput: (a) => ({
+                    용역명: a.용역명, 발주기관명: a.발주기관명, 과업대상지: a.과업대상지, 과업기간일수: a.과업기간일수,
+                    ...buildRailwayTrackEngineInput(a),
+                }),
+                fileSuffix: "철도궤도",
+                supportsExtraRequirements: false, // 과업지시서 추가조항 삽입(anchor) 기능은 이 바구니엔 아직 없음
+            },
+            port: {
+                label: "항만(타당성조사·기본계획·기본설계·실시설계·기본및실시설계)",
+                설명: "방파제·접안시설·호안 등 항만시설을 신설하거나 개량하는 설계 용역. 설계 단계 중 하나를 고르면 그 단계에 맞는 질문만 물어보고, 과업대상면적·항만유형·시설 연장 기준으로 산정.",
+                questions: PORT_QUESTIONS,
+                calcFn: calculatePortFee,
+                genFn: generatePortDocuments,
+                previewFn: previewPortDirective,
+                buildCalcInput: (a) => buildPortEngineInput(a),
+                buildGenInput: (a) => ({
+                    용역명: a.용역명, 발주기관명: a.발주기관명, 과업대상지: a.과업대상지, 과업기간일수: a.과업기간일수,
+                    ...buildPortEngineInput(a),
+                }),
+                fileSuffix: "항만",
+                supportsExtraRequirements: false, // 과업지시서 추가조항 삽입(anchor) 기능은 이 바구니엔 아직 없음
+            },
+            river: {
+                label: "하천(하천개수실시설계·생태하천실시설계)",
+                설명: "하천 제방·호안을 축조하거나(하천개수) 생태·친수 기능을 복원하는(생태하천) 설계 용역. 단계가 아니라 유형(하천개수/생태하천)을 고르면 그에 맞는 질문만 물어보고, 하천연장·교량 포함 여부 기준으로 산정.",
+                questions: RIVER_QUESTIONS,
+                calcFn: calculateRiverFee,
+                genFn: generateRiverDocuments,
+                previewFn: previewRiverDirective,
+                buildCalcInput: (a) => buildRiverEngineInput(a),
+                buildGenInput: (a) => ({
+                    용역명: a.용역명, 발주기관명: a.발주기관명, 과업대상지: a.과업대상지, 과업기간일수: a.과업기간일수,
+                    ...buildRiverEngineInput(a),
+                }),
+                fileSuffix: "하천",
+                supportsExtraRequirements: false, // 과업지시서 추가조항 삽입(anchor) 기능은 이 바구니엔 아직 없음
+            },
+            dam: {
+                label: "댐(타당성조사·기본계획·기본설계·실시설계)",
+                설명: "댐을 신설하거나 재개발하는 설계 용역(이수·치수·발전 목적). 설계 단계 중 하나를 고르면 그 단계에 맞는 질문만 물어보고, 유역면적·댐높이·저수용량 기준으로 산정.",
+                questions: DAM_QUESTIONS,
+                calcFn: calculateDamFee,
+                genFn: generateDamDocuments,
+                previewFn: previewDamDirective,
+                buildCalcInput: (a) => buildDamEngineInput(a),
+                buildGenInput: (a) => ({
+                    용역명: a.용역명, 발주기관명: a.발주기관명, 과업대상지: a.과업대상지, 과업기간일수: a.과업기간일수,
+                    ...buildDamEngineInput(a),
+                }),
+                fileSuffix: "댐",
+                supportsExtraRequirements: false, // 과업지시서 추가조항 삽입(anchor) 기능은 이 바구니엔 아직 없음
+            },
             landscape: {
                 label: "조경설계(기본설계·실시설계·기본및실시설계·BF예비인증)",
                 설명: "도시공원·녹지 등 조경 시설을 설계하거나 BF(Barrier Free) 예비인증을 받는 용역. 설계 단계에 따라 면적·대상지 성격(또는 공원유형·시설면적) 기준으로 산정.",
                 questions: LANDSCAPE_QUESTIONS,
                 calcFn: calculateLandscapeFee,
                 genFn: generateLandscapeDocuments,
+                previewFn: previewLandscapeDirective,
                 buildCalcInput: (a) => (a.단계 === "BF예비인증"
                     ? { 단계: a.단계, 공원유형: a.공원유형, 시설면적: a.시설면적 }
                     : { 단계: a.단계, 면적: a.면적, 성격: a.성격, 난이도: a.난이도 }),
@@ -1261,6 +2185,10 @@
         // SERVICES를 그대로 쓰고, 여긴 "어떤 라벨 아래 어떤 키들을 묶어 보여줄지"만 정의한다.
         const SERVICE_CATALOG_GROUPS = [
             { label: "도로", keys: ["road"] }, // 실시설계는 road 안에 "단계" 선택지로 합쳐짐(2026-12-13)
+            { label: "철도", keys: ["railway", "railwayTrack"] },
+            { label: "항만", keys: ["port"] },
+            { label: "하천", keys: ["river"] },
+            { label: "댐", keys: ["dam"] },
             { label: "상수도", keys: ["waterworks", "pipecleaning"] },
             { label: "환경영향평가", keys: ["environment", "post_eia"] },
             { label: "교통영향평가", keys: ["traffic"] },
@@ -1275,6 +2203,15 @@
         let pendingMode = null; // 질문 대본 흐름이 아닌 별도 입력을 기다리는 중인지(예: 추가요구사항 자유 텍스트)
         let lastTechnicalRows = []; // 품셈 계산 결과 — AI에게 "이미 포함된 항목"으로 알려줘서 중복 조항을 막는 용도
         let extraRequirementItems = []; // 사용자가 확인한 과업지시서 추가 조항(문장 배열)
+
+        // ── 내역서 초안 보기 + 자연어 수정(2026-12-15) ──────────────────────────────
+        // 문진표가 끝나고 계산 결과(초안)가 뜨면 awaitingDraftFeedback을 켜서, 그 다음부터
+        // 자유 입력은 "단순 질문"이 아니라 먼저 interpretAdjustmentRequest로 "수정 요청인지"부터
+        // 확인한다. itemAdjustments/currentRates는 서버에 매번 같이 실어보내는 조정값이라,
+        // 최종 생성(runGenerate)까지 그대로 들고 가야 초안에서 본 숫자와 실제 파일이 일치한다.
+        let awaitingDraftFeedback = false;
+        let itemAdjustments = []; // [{업무구분, mode:'exclude'|'fix'|'multiply', value, 사유}]
+        let currentRates = {}; // {제경비율?, 기술료율?, 공제율?, 부가세율?}
 
         // ── 복합 용역(여러 품셈 묶음, 최대 3개) ──────────────────────────────────────
         // 품목을 하나씩 "분절"해서 질문한다 — A품목 질문이 다 끝나야 B품목 질문이 시작된다.
@@ -1324,6 +2261,9 @@
             pendingMode = null;
             lastTechnicalRows = [];
             extraRequirementItems = [];
+            awaitingDraftFeedback = false;
+            itemAdjustments = [];
+            currentRates = {};
             combinedSelections = [];
             combinedAnswers = {};
             combinedSegmentIndex = 0;
@@ -1335,6 +2275,18 @@
         }
 
         resetBtn.addEventListener('click', startConversation);
+
+        // "세부 항목 보기" 목록의 항목 클릭 — innerHTML로 매번 새로 그려지는 말풍선이라
+        // messagesEl에 한 번만 위임해서 등록한다(2026-12-15).
+        messagesEl.addEventListener('click', (e) => {
+            const el = e.target.closest('.draft-item');
+            if (!el) return;
+            const row = lastTechnicalRows[Number(el.dataset.idx)];
+            if (!row) return;
+            const question = `${row.업무구분}이 뭔가요?`;
+            appendBubble('user', escapeHtml(question));
+            askAiExplain(question, row);
+        });
 
         function askServiceChoice(catalogKeys) {
             pendingCatalogKeys = catalogKeys || null;
@@ -1600,6 +2552,12 @@
                 return;
             }
             panel.classList.remove('hidden');
+            // 과업지시서 미리보기 모드(renderDirectivePreviewPanel)에서 바꿔놓은 헤더 문구를
+            // 문진표 모드로 되돌린다 — 새 세션을 시작하거나 복합생성 다음 품목으로 넘어갈 때마다
+            // 이 함수가 다시 불리므로 여기서 복원하면 된다(2026-12-16).
+            panel.querySelector('.panel-header h2').textContent = '📋 문진표';
+            panel.querySelector('.panel-header .lede').textContent =
+                '산출에 필요한 답변은 여기서 입력해주세요. 궁금한 점은 왼쪽 채팅창에 물어보세요.';
 
             const visible = QUESTIONS.filter((q) => !q.condition || q.condition(answers));
             const body = $('panelBody');
@@ -1717,19 +2675,38 @@
                 submitServiceClassification(raw);
                 return;
             }
-            // 그 외(문진표에 답하는 중이든, 결과를 확인하는 중이든)에는 전부 "AI에게 묻는
-            // 질문"이다 — 품셈 데이터 입력은 오른쪽 문진표에서만 받는다(대화창과 입력이 섞여
-            // 있으면 모르는 걸 물어볼 수가 없다는 지적에 따라 분리함, 2026-12-13).
+            // 문진표에 답하는 중엔 전부 "AI에게 묻는 질문"이다 — 품셈 데이터 입력은 오른쪽
+            // 문진표에서만 받는다(대화창과 입력이 섞여 있으면 모르는 걸 물어볼 수가 없다는
+            // 지적에 따라 분리함, 2026-12-13). 다만 계산 결과(초안)가 뜬 뒤에는 "질문"과
+            // "수정 요청"이 둘 다 자유 텍스트로 섞여 들어오므로, 먼저 어느 쪽인지부터
+            // 확인한다(handleDraftFeedback, 2026-12-15).
             inputEl.value = '';
             appendBubble('user', escapeHtml(raw));
-            askAiExplain(raw);
+            if (awaitingDraftFeedback) {
+                handleDraftFeedback(raw);
+            } else {
+                askAiExplain(raw);
+            }
         }
 
-        // 지금 답하는 중인 질문(있으면 그 질문+설명)을, 없으면 화면에 마지막으로 뜬 시스템
-        // 메시지(계산 결과 등)를 참고자료로 주고, 사용자의 자유 질문에 AI가 쉬운 말로
-        // 답하게 한다. 데이터 입력과 분리된 이후로는 대화창에 뜨는 질문 말풍선이 없어서,
-        // "현재 맥락"을 화면 텍스트가 아니라 상태(QUESTIONS[qIndex])에서 직접 가져온다.
-        async function askAiExplain(question) {
+        // 세부 항목(업무정의가 있는 품목)에 대한 질문이면 AI를 아예 거치지 않고 품셈 원문
+        // `정의`를 그대로 보여준다 — 발주기관 공식 품셈 문구라 AI가 해석·부연설명을 덧붙이면
+        // 안 되기 때문(2026-12-16, 사용자 지시: "함부로 해석을 덧붙이면 안 됨"). forcedRow가
+        // 있으면(세부 항목 클릭) 그 행을 그대로 쓰고, 없으면(자유 텍스트 질문) 질문 문장에
+        // 업무구분 이름이 들어있는지로 매칭한다 — 매칭된 품목에 정의가 없으면(예: 교통영향평가
+        // 바구니, 업무정의 원본 자료 자체가 없음) 그때만 기존처럼 AI 설명으로 넘어간다.
+        async function askAiExplain(question, forcedRow) {
+            // 업무구분은 "3. 현지조사및답사"처럼 번호가 붙고 공백 표기도 제각각이라, 사람이
+            // 번호 없이 "현지조사 및 답사"라고만 말해도 매칭되게 번호·공백을 지우고 비교한다
+            // (2026-12-16, 실사용 중 "클릭 아닌 자유 질문"이 매칭 안 되던 문제 발견).
+            const normalizeItemName = (s) => String(s || '').replace(/^\s*\d+(\.\d+)*\.?\s*/, '').replace(/\s+/g, '');
+            const questionNoSpace = question.replace(/\s+/g, '');
+            const matchedRow = forcedRow || lastTechnicalRows.find((r) => r.업무구분 && questionNoSpace.includes(normalizeItemName(r.업무구분)));
+            if (matchedRow && matchedRow.정의) {
+                appendBubble('system', escapeHtml(matchedRow.정의).replace(/\n/g, '<br>'));
+                scrollToBottom();
+                return;
+            }
             const q = QUESTIONS[qIndex];
             let context;
             if (q) {
@@ -1745,6 +2722,43 @@
                 thinking.innerHTML = escapeHtml(data.answer).replace(/\n/g, '<br>');
             } catch (e) {
                 thinking.textContent = '설명을 가져오는 중 문제가 생겼어요: ' + (e.message || String(e));
+            }
+            scrollToBottom();
+        }
+
+        // 내역서 초안을 보던 중 들어온 자유 텍스트 — "수정 요청"인지 "단순 질문"인지부터
+        // interpretAdjustmentRequest로 확인한다. 확신이 없으면(action: clarify) 절대 조용히
+        // 넘어가지 않고 되묻는다 — 돈이 걸린 문서라 잘못 반영되면 위험해서다(2026-12-15).
+        async function handleDraftFeedback(text) {
+            const thinking = appendBubble('system', '요청하신 내용을 확인해볼게요...');
+            try {
+                const 질문목록 = QUESTIONS.map((q) => ({ id: q.id, ask: q.ask, type: q.type, choices: q.choices, options: q.options }));
+                const 세부항목 = lastTechnicalRows.map((r) => ({ 업무구분: r.업무구분, 금액: r.계 }));
+                const { data } = await interpretAdjustmentRequest({
+                    사용자요청: text, 질문목록, 세부항목, 현재요율: currentRates,
+                });
+                const result = data.result || {};
+                if (result.action === 'update_answer') {
+                    answers[result.questionId] = result.value;
+                    thinking.textContent = '반영했어요. 다시 계산해볼게요.';
+                    await runPreview();
+                } else if (result.action === 'update_rate') {
+                    currentRates[result.rateKey] = result.value;
+                    thinking.textContent = '반영했어요. 다시 계산해볼게요.';
+                    await runPreview();
+                } else if (result.action === 'item_override') {
+                    itemAdjustments = itemAdjustments.filter((a) => a.업무구분 !== result.업무구분);
+                    itemAdjustments.push({ 업무구분: result.업무구분, mode: result.mode, value: result.value, 사유: result.사유 });
+                    thinking.textContent = '반영했어요. 다시 계산해볼게요.';
+                    await runPreview();
+                } else if (result.action === 'question') {
+                    thinking.remove();
+                    await askAiExplain(text);
+                } else {
+                    thinking.innerHTML = escapeHtml(result.message || '요청하신 내용을 정확히 이해하지 못했어요. 다시 한번 말씀해주실래요?');
+                }
+            } catch (e) {
+                thinking.textContent = '요청을 처리하는 중 문제가 생겼어요: ' + (e.message || String(e));
             }
             scrollToBottom();
         }
@@ -1830,14 +2844,35 @@
                 `<table><thead><tr><th>공종</th><th>금액</th><th>비고</th></tr></thead><tbody>${rows}</tbody></table></div>`;
         }
 
+        // "내역서 초안" 세부 항목 목록 — 클릭하면 그 항목의 품셈 `정의`를 그대로 근거로 줘서
+        // 설명을 받을 수 있고(화면 hint보다 훨씬 자세함), 조정된 항목은 비고로 표시한다
+        // (2026-12-15). 클릭 이벤트는 messagesEl에 위임돼 있어(아래 delegatedClick 참고)
+        // 여기선 마크업만 만든다.
+        function renderTechnicalRowsHtml(rows) {
+            if (!rows || !rows.length) return '';
+            const items = rows.map((r, i) => {
+                const amt = Math.round(r.계).toLocaleString('ko-KR');
+                const note = r.조정됨 ? ` <span class="draft-item-note">(${escapeHtml(r.조정사유 || '조정됨')})</span>` : '';
+                return `<li class="draft-item" data-idx="${i}"><span class="draft-item-name">${escapeHtml(r.업무구분)}${note}</span>` +
+                    `<span class="draft-item-amt">${amt}원</span></li>`;
+            }).join('');
+            return `<details class="bubble-markdown draft-items"><summary>세부 항목 보기 (${rows.length}개, 클릭하면 설명을 볼 수 있어요)</summary>` +
+                `<ul>${items}</ul></details>`;
+        }
+
+        // 초안 계산 — itemAdjustments/currentRates를 매번 같이 실어보낸다. 둘 다 처음엔
+        // 비어있지만, handleDraftFeedback에서 "수정 요청"을 반영할 때마다 채워지고, 이후
+        // 재계산·최종생성 전부 이 값을 그대로 들고 간다(초안에서 본 숫자와 실제 파일이
+        // 어긋나지 않게, 2026-12-15).
         async function runPreview() {
             showComposer(false);
             appendBubble('system', '감사합니다. 알려주신 내용으로 산출내역서를 계산해볼게요...');
             try {
                 const svc = SERVICES[currentService];
-                const { data } = await svc.calcFn(svc.buildCalcInput(answers));
+                const calcInput = Object.assign({}, svc.buildCalcInput(answers), { rates: currentRates, 조정항목: itemAdjustments });
+                const { data } = await svc.calcFn(calcInput);
                 lastTechnicalRows = data.technicalRows || [];
-                const bubble = appendBubble('system', renderStatementHtml(data.statement));
+                const bubble = appendBubble('system', renderStatementHtml(data.statement) + renderTechnicalRowsHtml(lastTechnicalRows));
 
                 const row = document.createElement('div');
                 row.className = 'bubble-doc-choice';
@@ -1847,13 +2882,15 @@
                 yesBtn.textContent = '네, 이대로 만들어주세요';
                 yesBtn.addEventListener('click', () => {
                     row.remove();
+                    awaitingDraftFeedback = false;
                     if (svc.supportsExtraRequirements === false) runGenerate();
                     else askExtraRequirements();
                 });
                 row.appendChild(yesBtn);
                 bubble.appendChild(row);
                 showComposer(true, 'text');
-                inputEl.placeholder = '계산 결과가 궁금하면 여기에 물어보세요';
+                awaitingDraftFeedback = true;
+                inputEl.placeholder = '세부 항목이 궁금하거나 수정하고 싶으면 여기에 말씀해주세요 (예: "면적을 600㎡로 바꿔줘", "현황조사 항목 빼줘")';
                 scrollToBottom();
             } catch (e) {
                 appendBubble('system', '계산 중 문제가 생겼어요: ' + escapeHtml(e.message || String(e)));
@@ -1922,19 +2959,56 @@
         // ── 과업지시서 추가 요구사항 — 사용자가 자유 텍스트로 적으면 AI가 조항 문구로 정리해주고,
         // 사용자가 그 결과를 확인한 뒤에만 실제 문서 생성에 반영한다(§ 발주기관 공문서라 AI 해석을
         // 사용자 확인 없이 그대로 꽂으면 안 된다는 원칙).
+        // 과업지시서 초안을 사이드바(문진표가 뜨던 그 자리)에 미리보기로 띄운다 — 실제로
+        // 다운로드될 hwpx를 서버가 그대로 만들어서 글자만 뽑아 돌려주는 거라(이용권 소진 없음),
+        // 미리보기와 완성본이 항상 100% 일치한다(2026-12-16). 실패해도 치명적이지 않아서
+        // (추가조항 확인 자체엔 지장 없음) 조용히 무시한다.
+        async function refreshDirectivePreview(highlight) {
+            const svc = SERVICES[currentService];
+            if (!svc.previewFn) return;
+            try {
+                const genInput = Object.assign({}, svc.buildGenInput(answers), { 추가요구사항: extraRequirementItems });
+                const { data } = await svc.previewFn(genInput);
+                renderDirectivePreviewPanel(data.previewText || '', highlight);
+            } catch (e) {
+                // 미리보기 실패는 무시 — 최종 생성에는 영향 없음
+            }
+        }
+
+        function renderDirectivePreviewPanel(text, highlight) {
+            const panel = $('sidePanel');
+            panel.classList.remove('hidden');
+            panel.querySelector('.panel-header h2').textContent = '📄 과업지시서 미리보기';
+            panel.querySelector('.panel-header .lede').textContent =
+                '완성되면 다운로드할 과업지시서예요. 추가로 반영하고 싶은 내용은 왼쪽 채팅창에 말씀해주세요.';
+            $('panelProgressBar').style.width = '100%';
+            $('panelFooter').textContent = extraRequirementItems.length ? `추가 조항 ${extraRequirementItems.length}건 반영됨` : '초안 그대로';
+            const body = $('panelBody');
+            body.innerHTML = `<pre class="directive-preview-text${highlight ? ' just-updated' : ''}">${escapeHtml(text)}</pre>`;
+            if (highlight) {
+                const el = body.querySelector('.directive-preview-text');
+                setTimeout(() => { if (el) el.classList.remove('just-updated'); }, 1600);
+            }
+            body.scrollTop = 0;
+        }
+
+        // 과업지시서 초안을 보여주고, 사용자가 "완료"를 누르기 전까지 몇 번이고 추가 요구사항을
+        // 받아 반영할 수 있게 반복 호출되는 진입점이다(2026-12-16) — 이전엔 한 번 물어보고 바로
+        // 최종 생성으로 넘어갔는데, 이제 사이드바에서 계속 내용을 보며 고칠 수 있다.
         function askExtraRequirements() {
-            extraRequirementItems = [];
+            refreshDirectivePreview(false);
             showComposer(false);
-            const bubble = appendBubble('system',
-                '과업지시서에 추가로 반영하고 싶은 요구사항이 있으신가요?<br>자유롭게 적어주시면 조항 문구로 정리해드릴게요. 없으면 아래 버튼을 눌러주세요.');
+            const bubble = appendBubble('system', extraRequirementItems.length
+                ? '반영했어요. 더 추가하고 싶은 내용이 있으신가요? 없으면 아래 버튼을 눌러주세요.'
+                : '과업지시서 초안을 오른쪽에 띄워드렸어요. 추가로 반영하고 싶은 요구사항이 있으신가요?<br>자유롭게 적어주시면 조항 문구로 정리해드릴게요. 없으면 아래 버튼을 눌러주세요.');
             const row = document.createElement('div');
             row.className = 'bubble-doc-choice';
-            const skipBtn = document.createElement('button');
-            skipBtn.type = 'button';
-            skipBtn.className = 'btn btn-secondary';
-            skipBtn.textContent = '없음, 바로 만들어주세요';
-            skipBtn.addEventListener('click', () => { row.remove(); appendBubble('user', '없음'); runGenerate(); });
-            row.appendChild(skipBtn);
+            const doneBtn = document.createElement('button');
+            doneBtn.type = 'button';
+            doneBtn.className = 'btn btn-secondary';
+            doneBtn.textContent = extraRequirementItems.length ? '완료, 최종 파일 만들어주세요' : '없음, 바로 만들어주세요';
+            doneBtn.addEventListener('click', () => { row.remove(); appendBubble('user', '완료'); runGenerate(); });
+            row.appendChild(doneBtn);
             bubble.appendChild(row);
             scrollToBottom();
 
@@ -1948,7 +3022,7 @@
             appendBubble('system', '요청하신 내용을 과업지시서 조항으로 정리하고 있어요...');
             try {
                 const svc = SERVICES[currentService];
-                const 기존항목 = lastTechnicalRows.map((r) => r.세부항목 || r.업무구분).filter(Boolean);
+                const 기존항목 = lastTechnicalRows.map((r) => r.세부항목 || r.업무구분).filter(Boolean).concat(extraRequirementItems);
                 const { data } = await draftAdditionalDirectiveClauses({
                     서비스타입: currentService, 기존항목, 사용자요청: text,
                 });
@@ -1963,7 +3037,12 @@
                 okBtn.type = 'button';
                 okBtn.className = 'btn btn-primary';
                 okBtn.textContent = '네, 이대로 반영해주세요';
-                okBtn.addEventListener('click', () => { row.remove(); extraRequirementItems = items; runGenerate(); });
+                okBtn.addEventListener('click', async () => {
+                    row.remove();
+                    extraRequirementItems = extraRequirementItems.concat(items);
+                    await refreshDirectivePreview(true);
+                    askExtraRequirements();
+                });
                 const retryBtn = document.createElement('button');
                 retryBtn.type = 'button';
                 retryBtn.className = 'btn btn-secondary';
@@ -1972,8 +3051,6 @@
                 row.appendChild(okBtn);
                 row.appendChild(retryBtn);
                 bubble.appendChild(row);
-                showComposer(true, 'text');
-                inputEl.placeholder = '궁금한 점이 있으면 여기에 물어보세요';
                 scrollToBottom();
             } catch (e) {
                 appendBubble('system', '요청을 정리하는 중 문제가 생겼어요: ' + escapeHtml(e.message || String(e)));
@@ -1985,10 +3062,16 @@
             appendBubble('system', '과업지시서와 산출내역서를 만들고 있어요. 잠시만 기다려주세요...');
             try {
                 const svc = SERVICES[currentService];
-                const genInput = svc.buildGenInput(answers);
+                const genInput = Object.assign({}, svc.buildGenInput(answers), { rates: currentRates, 조정항목: itemAdjustments });
                 if (extraRequirementItems.length) genInput.추가요구사항 = extraRequirementItems;
                 const { data } = await svc.genFn(genInput);
-                const bubble = appendBubble('system', '다 됐습니다! 아래에서 내려받으세요.');
+                // 조정한 품목이 있으면 엑셀의 "4.일위대가"/"5.투입인원수 산정" 탭에 노란색으로
+                // 표시해뒀다고 안내한다 — 어디가 품셈 표준값과 다른지 사용자가 바로 확인할 수
+                // 있게(2026-12-16).
+                const doneMsg = itemAdjustments.length
+                    ? '다 됐습니다! 노란색으로 칠해진 부분은 말씀하신 대로 조정된 부분이에요. 확인해주세요. 아래에서 내려받으세요.'
+                    : '다 됐습니다! 아래에서 내려받으세요.';
+                const bubble = appendBubble('system', doneMsg);
 
                 const links = document.createElement('div');
                 links.className = 'bubble-doc-choice';

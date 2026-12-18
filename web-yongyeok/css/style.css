@@ -464,6 +464,21 @@ a { color: inherit; }
 .bubble-doc-choice { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
 .bubble-doc-choice .btn { padding: 7px 14px; font-size: 13px; }
 
+/* 내역서 초안 — 세부 항목 접이식 목록(클릭하면 품셈 정의를 근거로 설명을 받음, 2026-12-15) */
+.draft-items { margin-top: 8px; }
+.draft-items summary { cursor: pointer; font-weight: 700; font-size: 13.5px; color: var(--ink-muted); }
+.draft-items ul { list-style: none; margin: 8px 0 0; padding: 0; }
+.draft-item {
+  display: flex; justify-content: space-between; gap: 10px;
+  padding: 7px 4px; border-bottom: 1px solid var(--border-strong);
+  cursor: pointer; font-size: 13.5px;
+}
+.draft-item:last-child { border-bottom: none; }
+.draft-item:hover { background: var(--surface-alt); }
+.draft-item-name { flex: 1; }
+.draft-item-note { color: var(--ink-muted); font-size: 12px; }
+.draft-item-amt { white-space: nowrap; font-variant-numeric: tabular-nums; }
+
 /* 품목 목록 폴백 화면 — 분야별로 묶은 그룹 라벨 */
 .catalog-group { margin-top: 12px; }
 .catalog-group:first-child { margin-top: 10px; }
@@ -872,6 +887,23 @@ textarea.input { min-height: 120px; resize: vertical; font-family: inherit; }
 .panel-progress > div { height: 100%; background: var(--success); transition: width .25s ease; }
 
 .panel-body { flex: 1; overflow-y: auto; padding: 16px 20px 40px; }
+
+/* 과업지시서 초안 미리보기 — 문진표가 끝나면 사이드패널에 들어서는 또 다른 모드(2026-12-16) */
+.directive-preview-title { font-size: 13.5px; font-weight: 700; color: var(--ink); margin-bottom: 10px; }
+.directive-preview-text {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 14px 16px;
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--ink);
+  transition: background-color 1.4s ease;
+}
+.directive-preview-text.just-updated { background-color: #FFF4CE; transition: background-color 0s; }
 
 .q-group {
   background: var(--surface);
