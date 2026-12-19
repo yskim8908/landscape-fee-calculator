@@ -159,11 +159,15 @@ function computeCorrectionFactors(variant, input) {
   return out;
 }
 
-// ── simple 그룹(feasibility/feasibility_basic) 환산계수 코드 — ①②④⑤ 4개뿐 ─────────────
+// ── simple 그룹(feasibility/feasibility_basic) 환산계수 코드 — ①②③④⑤ 5개 ─────────────
+// (2026-12-19 수정: ③토공연장이 criteria json의 "구조물설계-토공설계" 행에서 실제로 쓰이는데
+// 누락돼 있었음 — 원본 "13/14번" 폴더 이미지 "③ 토공연장(km)" 표와 대조해 추가. 공식은
+// complex 그룹의 ⑥토공연장과 동일한 "1km 미만 그대로, 1km 이상 1+α×(L-1)"(α는 phase별 고정값).
 function resolveSimple(variant, code, phase, input) {
   switch (code) {
     case 1: return factor1(variant, input.노선연장, phase);
     case 2: return factor2_formula(input.노선연장);
+    case 3: return factorFixedAlpha(variant, input.토공연장, phase);
     case 4: return similarStructureCount(input.교량개소, 0.8);
     case 5: return similarStructureCount(input.터널개소, 0.7);
     default: return 1; // 환산계수 없음

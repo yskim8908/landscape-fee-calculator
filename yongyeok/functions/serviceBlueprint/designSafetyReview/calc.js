@@ -27,13 +27,14 @@ async function fetchCriteriaRows(db, variant) {
   const snap = await db.collection(collectionName(variant)).orderBy("order").get();
   return snap.docs.map((d) => {
     const data = d.data();
+    // 2026-12-19: 다른 3개 바구니(environment/pipecleaning/postEnvironmentalMonitoring)와
+    // 통일 — 문서 전체를 먼저 펼쳐 담고(앞으로 생길 필드도 자동 포함) 타입 변환이 필요한 것만 덮어쓴다.
     return {
-      업무구분: data.업무구분,
+      ...data,
       단위: data.단위 || "",
       grades: data.grades || {},
       환산계수: Number(data.환산계수) || 0,
       보정시설물유형: !!data.보정시설물유형,
-      정의: data.정의 || "",
     };
   });
 }

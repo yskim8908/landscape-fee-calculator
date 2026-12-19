@@ -669,10 +669,19 @@ function colWidthPx(ws, colIndex) {
   return Math.round(((256 * widthUnits + Math.floor(128 / 7)) / 256) * 7);
 }
 
+// Excel 행 높이(포인트)를 픽셀로 환산(96dpi 기준 1pt=4/3px). 커스텀 행높이가 없으면 기본 15pt.
+function rowHeightPx(ws, rowNumber) {
+  const r = ws.getRow(rowNumber);
+  const heightPt = (r && r.height) || 15;
+  return Math.round((heightPt * 4) / 3);
+}
+
 // 품셈 근거 이미지가 여러 장일 때, 겹치지 않도록 왼쪽부터 오른쪽으로 나란히 배치한다 —
 // 각 이미지가 실제로 차지하는 열 폭(픽셀)을 셀 너비 누적으로 계산해 다음 이미지의 시작 열을
 // 정한다(열 너비가 바구니마다 달라도 안전하게 동작). gapPx는 이미지 사이 여백.
-function embedReferenceImages(workbook, ws, { buffers, extension = "png", startCol, row, width, height, gapPx = 24 }) {
+// note를 주면 이미지들(전부 height가 같다고 가정) 바로 아래 행에 한 줄짜리 안내문을 적는다 —
+// 원본 품셈표 자체의 특이사항(오기로 추정되는 표기 등)을 밝혀둘 때 쓴다.
+function embedReferenceImages(workbook, ws, { buffers, extension = "png", startCol, row, width, height, gapPx = 24, note }) {
   let col = startCol;
   buffers.forEach((buffer) => {
     const imageId = workbook.addImage({ buffer, extension });
@@ -683,6 +692,28 @@ function embedReferenceImages(workbook, ws, { buffers, extension = "png", startC
       remaining -= colWidthPx(ws, col);
     }
   });
+  if (note) {
+    let remainingH = height + rowHeightPx(ws, row + 1); // 이미지 높이 + 한 줄 여백
+    let rowNumber = row + 1; // addImage의 tl.row는 0-based, getCell/getRow는 1-based
+    while (remainingH > 0) {
+      remainingH -= rowHeightPx(ws, rowNumber);
+      rowNumber += 1;
+    }
+    // 좁은 칸 하나에 몰아넣으면 세로로 길게 눌려 보이니, 이미지 폭만큼 열을 병합해 캡션처럼 보이게 한다.
+    const firstCol = startCol + 1; // tl.col도 0-based → 1-based 보정
+    let spanW = width;
+    let lastCol = firstCol;
+    while (spanW > 0) {
+      spanW -= colWidthPx(ws, lastCol);
+      lastCol += 1;
+    }
+    const noteRows = 3;
+    ws.mergeCells(rowNumber, firstCol, rowNumber + noteRows - 1, lastCol - 1);
+    const cell = ws.getCell(rowNumber, firstCol);
+    cell.value = note;
+    cell.font = { name: "맑은 고딕", size: 9, italic: true, color: { argb: "FF8A8A8A" } };
+    cell.alignment = { wrapText: true, vertical: "top", horizontal: "left" };
+  }
 }
 
 module.exports = {

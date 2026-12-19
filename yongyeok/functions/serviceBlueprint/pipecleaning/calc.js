@@ -18,9 +18,10 @@ async function fetchCriteriaRows(db) {
   const snap = await db.collection("pumsem_pipecleaning_criteria").orderBy("order").get();
   return snap.docs.map((d) => {
     const data = d.data();
+    // 2026-12-19: 필드를 하나하나 골라 담다가 "정의"를 빠뜨렸던 버그 이후, 문서 전체를
+    // 먼저 펼쳐 담고(앞으로 생길 필드도 자동 포함) 타입 변환이 필요한 것만 덮어쓰는 방식으로 변경.
     return {
-      업무구분: data.업무구분,
-      세부항목: data.세부항목,
+      ...data,
       단위: data.단위 || "",
       grades: data.grades || {},
       환산계수: Number(data.환산계수) || 1, // 1=300m 단위(L/300), 2=식 단위((L/300)^0.7)

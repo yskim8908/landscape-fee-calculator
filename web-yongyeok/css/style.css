@@ -901,9 +901,19 @@ textarea.input { min-height: 120px; resize: vertical; font-family: inherit; }
   white-space: pre-wrap;
   word-break: break-word;
   color: var(--ink);
-  transition: background-color 1.4s ease;
 }
-.directive-preview-text.just-updated { background-color: #FFF4CE; transition: background-color 0s; }
+/* 사용자 지시가 반영될 때마다 문단이 위→아래로 하나씩 나타나게(촤라락) 해서, 사이드바가
+   실제로 갱신됐다는 걸 눈으로 바로 확인시켜준다(2026-12-19) — 전체를 한 번에 그려놓고
+   조용히 바뀌던 이전 방식 대신. */
+.directive-line {
+  display: block;
+  opacity: 0;
+  transform: translateY(-6px);
+  animation: directiveLineIn .35s ease forwards;
+}
+@keyframes directiveLineIn {
+  to { opacity: 1; transform: translateY(0); }
+}
 
 .q-group {
   background: var(--surface);

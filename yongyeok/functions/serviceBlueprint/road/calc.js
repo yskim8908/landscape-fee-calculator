@@ -93,7 +93,7 @@ function similarStructureCount(count, discount) {
 // mode "fixed": phase별로 고정된 α값(길이와 무관).
 const FACTOR1 = {
   feasibility: { mode: "dependent", slope: 0.002, base: { 조사: 0.5, 설계: 0.5, 계획: 0.6, 성과품작성: 0.4 } },
-  basic: { mode: "fixed", alpha: { 조사: 0.5, 설계: 0.5, 계획: 0.6, 성과품작성: 0.4 } },
+  basic: { mode: "dependent", slope: 0.005, base: { 조사: 0.5, 설계: 0.5, 계획: 0.6, 성과품작성: 0.4 } }, // 2026-12-19 수정: "10번" 원본 이미지는 길이 감소항(slope)이 있는 dependent 공식인데 fixed로 잘못 구현돼 있었음
   detail: { mode: "dependent", slope: 0.005, base: { 조사: 0.6, 설계: 0.8, 계획: 0.7, 성과품작성: 0.6 } }, // basic_detail과 동일(병합 전 road_detail 고유값)
   feasibility_basic: { mode: "dependent", slope: 0.005, base: { 조사: 0.5, 설계: 0.5, 계획: 0.6, 성과품작성: 0.4 } },
   basic_detail: { mode: "dependent", slope: 0.005, base: { 조사: 0.6, 설계: 0.8, 계획: 0.7, 성과품작성: 0.6 } },

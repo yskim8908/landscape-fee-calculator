@@ -86,7 +86,30 @@
         const previewDamDirective = httpsCallable(functions, "previewDamDirective");
         const calculateLandscapeFee = httpsCallable(functions, "calculateLandscapeFee");
         const generateLandscapeDocuments = httpsCallable(functions, "generateLandscapeDocuments");
+        const calculateSimpleSewageFee = httpsCallable(functions, "calculateSimpleSewageFee");
+        const generateSimpleSewageDocuments = httpsCallable(functions, "generateSimpleSewageDocuments");
+        const previewSimpleSewageDirective = httpsCallable(functions, "previewSimpleSewageDirective");
+        const calculateLeakDetectionFee = httpsCallable(functions, "calculateLeakDetectionFee");
+        const generateLeakDetectionDocuments = httpsCallable(functions, "generateLeakDetectionDocuments");
+        const previewLeakDetectionDirective = httpsCallable(functions, "previewLeakDetectionDirective");
+        const calculateValveInspectionFee = httpsCallable(functions, "calculateValveInspectionFee");
+        const generateValveInspectionDocuments = httpsCallable(functions, "generateValveInspectionDocuments");
+        const previewValveInspectionDirective = httpsCallable(functions, "previewValveInspectionDirective");
+        const calculateNetworkMappingFee = httpsCallable(functions, "calculateNetworkMappingFee");
+        const generateNetworkMappingDocuments = httpsCallable(functions, "generateNetworkMappingDocuments");
+        const previewNetworkMappingDirective = httpsCallable(functions, "previewNetworkMappingDirective");
+        const calculateBlockSystemPlanningFee = httpsCallable(functions, "calculateBlockSystemPlanningFee");
+        const generateBlockSystemPlanningDocuments = httpsCallable(functions, "generateBlockSystemPlanningDocuments");
+        const previewBlockSystemPlanningDirective = httpsCallable(functions, "previewBlockSystemPlanningDirective");
+        const calculateTreatmentFacilityFee = httpsCallable(functions, "calculateTreatmentFacilityFee");
+        const generateTreatmentFacilityDocuments = httpsCallable(functions, "generateTreatmentFacilityDocuments");
+        const previewTreatmentFacilityDirective = httpsCallable(functions, "previewTreatmentFacilityDirective");
+        const calculateSewerPipeFee = httpsCallable(functions, "calculateSewerPipeFee");
+        const generateSewerPipeDocuments = httpsCallable(functions, "generateSewerPipeDocuments");
+        const previewSewerPipeDirective = httpsCallable(functions, "previewSewerPipeDirective");
         const draftAdditionalDirectiveClauses = httpsCallable(functions, "draftAdditionalDirectiveClauses");
+        const draftParagraphEdit = httpsCallable(functions, "draftParagraphEdit");
+        const interpretDirectiveRequest = httpsCallable(functions, "interpretDirectiveRequest");
         const explainTerm = httpsCallable(functions, "explainTerm");
         const interpretAdjustmentRequest = httpsCallable(functions, "interpretAdjustmentRequest");
         const classifyServiceRequest = httpsCallable(functions, "classifyServiceRequest");
@@ -807,6 +830,681 @@
                 ask: "과업 수행 기간은 며칠인가요?",
                 hint: "착수일로부터 며칠 안에 끝내야 하는지를 과업지시서 예정공정표에 넣어드릴게요.",
                 placeholder: "예: 240",
+            },
+        ];
+
+        // ── 질문 대본 — 「간이공공하수처리시설 설계 표준품셈」(2026년 공표, 산업통상부) 제2장.
+        // yongyeok/functions/serviceBlueprint/simpleSewage/calc.js와 1:1 대응. 상수도와 달리
+        // 관로연장·취정수용량 같은 세부 축이 없고 "시설용량" 단일 축 + 공사성격ㆍ시설위치특성ㆍ
+        // 처리특성 3개 보정계수만 받는 가장 단순한 바구니다.
+        const SIMPLE_SEWAGE_QUESTIONS = [
+            {
+                id: "용역명", type: "text",
+                ask: "안녕하세요. AI채팅이 간이공공하수처리시설 설계용역 산출내역서와 과업지시서 작성을 도와드릴게요.\n먼저, 이번 용역의 정식 명칭이 뭔가요?",
+                hint: "과업지시서 표지와 본문에 그대로 들어갑니다.",
+                placeholder: "예: OO시 간이공공하수처리시설 기본설계 용역",
+            },
+            {
+                id: "발주기관명", type: "text",
+                ask: "발주하시는 기관(또는 회사) 이름을 알려주세요.",
+                placeholder: "예: OO시청",
+            },
+            {
+                id: "과업대상지", type: "text",
+                ask: "사업 대상지 위치를 알려주세요.",
+                placeholder: "예: OO시 OO동 일원",
+            },
+            {
+                id: "단계", type: "choice",
+                ask: "어느 설계단계인가요?",
+                hint: "단계마다 투입인원수 기준표가 따로 있어요. 실시설계ㆍ기본및실시설계는 \"기타 인허가 지원\" 질문이 하나 더 있어요.",
+                choices: [
+                    { label: "기본설계", value: "기본설계" },
+                    { label: "실시설계", value: "실시설계" },
+                    { label: "기본및실시설계", value: "기본및실시설계" },
+                ],
+            },
+            {
+                id: "시설용량", type: "number",
+                ask: "간이공공하수처리시설의 용량은 몇 ㎥/일인가요?",
+                hint: "5만㎥/일을 기준으로 환산계수가 매겨져요(미만이면 완만하게, 이상이면 더 가파르게 늘어남).",
+                placeholder: "예: 30000",
+            },
+            {
+                id: "기타인허가지원건수", type: "number", condition: (a) => a.단계 !== "기본설계",
+                ask: "환경영향평가법·국토계획법·문화재보호법 등 기타 인허가 지원이 몇 건 필요한가요?",
+                hint: "기본설계 단계는 품셈 원문에 이 업무가 없어 질문을 건너뛰었어요. 없으면 0으로 입력해주세요(오른쪽 문진표 이용).",
+                placeholder: "예: 2",
+            },
+            {
+                id: "공사성격", type: "choice",
+                ask: "공사성격을 선택해주세요.",
+                hint: "신설이 기본(1.0)이고, 기존 시설에 연계해 증설하는 경우는 배율이 조금 더 높아요(1.1).",
+                choices: [{ label: "신설", value: "신설" }, { label: "증설", value: "증설" }],
+            },
+            {
+                id: "시설위치특성", type: "choice",
+                ask: "시설 위치특성을 선택해주세요.",
+                hint: "지상(노출형)이 기본(1.0)이고, 지하화(지상 노출 배제)하면 설계가 까다로워져 배율이 더 높아요(1.4).",
+                choices: [{ label: "지상", value: "지상" }, { label: "지하", value: "지하" }],
+            },
+            {
+                id: "처리특성", type: "choice",
+                ask: "처리특성을 선택해주세요.",
+                hint: "침사·침전 위주의 기본처리가 기본(1.0)이고, 응집·여과 공정을 더한 복합처리는 배율이 더 높아요(1.2).",
+                choices: [{ label: "기본처리", value: "기본처리" }, { label: "복합처리", value: "복합처리" }],
+            },
+            {
+                id: "과업기간일수", type: "number",
+                ask: "과업 수행 기간은 며칠인가요?",
+                hint: "착수일로부터 며칠 안에 끝내야 하는지를 과업지시서 예정공정표에 넣어드릴게요.",
+                placeholder: "예: 180",
+            },
+        ];
+
+        // ── 질문 대본 — 「하수도설계 표준품셈」(2022.01 공표, 산업통상자원부) 제2장(하수처리시설).
+        // yongyeok/functions/serviceBlueprint/treatmentFacility/calc.js와 1:1 대응. simpleSewage와
+        // 같은 "단계 3개 + 시설용량 단일 축" 구조지만, 보정계수가 6개(공사성격/시설위치특성/
+        // 지역특성/운영특성/처리특성/처리시설수)로 가장 많고, 기술협의·인허가지원처럼 회수·건수
+        // 기반 환산계수도 함께 쓴다.
+        const TREATMENT_FACILITY_QUESTIONS = [
+            {
+                id: "용역명", type: "text",
+                ask: "안녕하세요. AI채팅이 하수처리시설 설계용역 산출내역서와 과업지시서 작성을 도와드릴게요.\n먼저, 이번 용역의 정식 명칭이 뭔가요?",
+                hint: "과업지시서 표지와 본문에 그대로 들어갑니다.",
+                placeholder: "예: OO시 하수처리시설 기본설계 용역",
+            },
+            {
+                id: "발주기관명", type: "text",
+                ask: "발주하시는 기관(또는 회사) 이름을 알려주세요.",
+                placeholder: "예: OO시청",
+            },
+            {
+                id: "과업대상지", type: "text",
+                ask: "사업 대상지 위치를 알려주세요.",
+                placeholder: "예: OO시 OO동 일원",
+            },
+            {
+                id: "단계", type: "choice",
+                ask: "어느 설계단계인가요?",
+                hint: "단계마다 투입인원수 기준표가 따로 있어요. 실시설계ㆍ기본및실시설계는 \"인허가 지원\" 질문이 하나 더 있어요.",
+                choices: [
+                    { label: "기본설계", value: "기본설계" },
+                    { label: "실시설계", value: "실시설계" },
+                    { label: "기본및실시설계", value: "기본및실시설계" },
+                ],
+            },
+            {
+                id: "총시설용량", type: "number",
+                ask: "하수처리시설의 총 시설용량은 몇 ㎥/일인가요?",
+                hint: "다수 시설을 통합발주하면 각 시설용량을 합산해요. 500㎥/일을 기준으로 환산계수가 매겨져요(미만이면 가파르게, 이상이면 완만하게 늘어남).",
+                placeholder: "예: 10000",
+            },
+            {
+                id: "기술협의횟수", type: "number",
+                ask: "관계기관협의·단계별자문 등 기술협의는 몇 회 필요한가요?",
+                hint: "없으면 0으로 입력해주세요(오른쪽 문진표 이용).",
+                placeholder: "예: 4",
+            },
+            {
+                id: "인허가지원건수", type: "number", condition: (a) => a.단계 !== "기본설계",
+                ask: "환경영향평가법·국토계획법·문화재보호법 등 기타 인허가 지원이 몇 건 필요한가요?",
+                hint: "기본설계 단계는 품셈 원문에 이 업무가 없어 질문을 건너뛰었어요. 없으면 0으로 입력해주세요.",
+                placeholder: "예: 2",
+            },
+            {
+                id: "공사성격", type: "choice",
+                ask: "공사성격을 선택해주세요.",
+                hint: "신설이 기본(1.0), 증설은 1.2, 기존시설 폐쇄·연계처리가 포함된 재건설은 1.4로 가장 높아요.",
+                choices: [{ label: "신설", value: "신설" }, { label: "증설", value: "증설" }, { label: "재건설", value: "재건설" }],
+            },
+            {
+                id: "시설위치특성", type: "choice",
+                ask: "시설 위치특성을 선택해주세요.",
+                hint: "지상(노출형)이 기본(1.0)이고, 지하화하면 설계가 까다로워져 배율이 더 높아요(1.3).",
+                choices: [{ label: "지상", value: "지상" }, { label: "지하", value: "지하" }],
+            },
+            {
+                id: "지역특성", type: "choice",
+                ask: "지역특성을 선택해주세요.",
+                hint: "내륙이 기본(1.0), 도서지역은 1.3, 민간인통제지역 등 특별지역은 1.5 이상이에요.",
+                choices: [{ label: "내륙", value: "내륙" }, { label: "도서", value: "도서" }, { label: "특별지역", value: "특별지역" }],
+            },
+            {
+                id: "운영특성", type: "choice",
+                ask: "운영특성을 선택해주세요.",
+                hint: "위탁운영이 기본(1.0)이고, 지자체가 직접 운영하는 중심(직영)운영은 배율이 더 높아요(1.2).",
+                choices: [{ label: "위탁", value: "위탁" }, { label: "중심", value: "중심" }],
+            },
+            {
+                id: "처리특성", type: "choice",
+                ask: "처리특성을 선택해주세요.",
+                hint: "고도처리가 기본(1.0)이고, 총인(T-P)까지 제거하는 총인처리는 배율이 더 높아요(1.2).",
+                choices: [{ label: "고도처리", value: "고도처리" }, { label: "총인처리", value: "총인처리" }],
+            },
+            {
+                id: "통합발주처리시설수", type: "number",
+                ask: "통합발주 되는 하수처리시설은 몇 개소인가요?",
+                hint: "1개소면 보정계수가 1.0 그대로고, 2개소부터 1+0.1×(개소수-1) 공식으로 조금씩 늘어나요. 1개소면 1을 입력해주세요.",
+                placeholder: "예: 1",
+            },
+            {
+                id: "과업기간일수", type: "number",
+                ask: "과업 수행 기간은 며칠인가요?",
+                hint: "착수일로부터 며칠 안에 끝내야 하는지를 과업지시서 예정공정표에 넣어드릴게요.",
+                placeholder: "예: 240",
+            },
+        ];
+
+        // ── 질문 대본 — 「하수도설계 표준품셈」(2022.01 공표, 산업통상자원부) 제3장(하수관로).
+        // yongyeok/functions/serviceBlueprint/sewerPipe/calc.js와 1:1 대응. "관로연장" 단일 축 +
+        // 관직경ㆍ배제방식ㆍ지역특성 3개 보정계수. 관직경은 원문이 복합계수를 허용하지만, 대표
+        // 관직경 1개를 선택하는 방식으로 단순화했다.
+        const SEWER_PIPE_QUESTIONS = [
+            {
+                id: "용역명", type: "text",
+                ask: "안녕하세요. AI채팅이 하수관로 설계용역 산출내역서와 과업지시서 작성을 도와드릴게요.\n먼저, 이번 용역의 정식 명칭이 뭔가요?",
+                hint: "과업지시서 표지와 본문에 그대로 들어갑니다.",
+                placeholder: "예: OO시 하수관로 기본설계 용역",
+            },
+            {
+                id: "발주기관명", type: "text",
+                ask: "발주하시는 기관(또는 회사) 이름을 알려주세요.",
+                placeholder: "예: OO시청",
+            },
+            {
+                id: "과업대상지", type: "text",
+                ask: "사업 대상지 위치를 알려주세요.",
+                placeholder: "예: OO시 OO동 일원",
+            },
+            {
+                id: "단계", type: "choice",
+                ask: "어느 설계단계인가요?",
+                hint: "단계마다 투입인원수 기준표가 따로 있어요. 실시설계ㆍ기본및실시설계는 \"인허가 지원\" 질문이 하나 더 있어요.",
+                choices: [
+                    { label: "기본설계", value: "기본설계" },
+                    { label: "실시설계", value: "실시설계" },
+                    { label: "기본및실시설계", value: "기본및실시설계" },
+                ],
+            },
+            {
+                id: "관로연장", type: "number",
+                ask: "설계 대상 하수관로 연장은 몇 km인가요?",
+                hint: "10km를 기준으로 환산계수가 매겨져요(미만이면 가파르게, 이상이면 완만하게 늘어남).",
+                placeholder: "예: 15",
+            },
+            {
+                id: "중계펌프장용량", type: "number",
+                ask: "중계펌프장 용량은 몇 ㎥/일인가요?",
+                hint: "중계펌프장 계획이 없으면 0으로 입력해주세요(오른쪽 문진표 이용).",
+                placeholder: "예: 5000",
+            },
+            {
+                id: "기술협의횟수", type: "number",
+                ask: "관계기관협의·단계별자문 등 기술협의는 몇 회 필요한가요?",
+                hint: "없으면 0으로 입력해주세요(오른쪽 문진표 이용).",
+                placeholder: "예: 4",
+            },
+            {
+                id: "인허가지원건수", type: "number", condition: (a) => a.단계 !== "기본설계",
+                ask: "환경영향평가법·국토계획법·문화재보호법 등 기타 인허가 지원이 몇 건 필요한가요?",
+                hint: "기본설계 단계는 품셈 원문에 이 업무가 없어 질문을 건너뛰었어요. 없으면 0으로 입력해주세요.",
+                placeholder: "예: 2",
+            },
+            {
+                id: "관직경", type: "choice",
+                ask: "대표 관직경을 선택해주세요.",
+                hint: "소구경(400mm 미만)이 기본(1.0), 중구경(400~800mm 미만)은 1.25, 대구경(800mm 이상)은 1.6, 사각형거는 2.2예요. 다양한 관직경이 섞여있으면 비중이 가장 큰 구간으로 골라주세요.",
+                choices: [
+                    { label: "소구경(400mm 미만)", value: "소구경" },
+                    { label: "중구경(400~800mm 미만)", value: "중구경" },
+                    { label: "대구경(800mm 이상)", value: "대구경" },
+                    { label: "사각형거", value: "사각형거" },
+                ],
+            },
+            {
+                id: "배제방식", type: "choice",
+                ask: "배제방식을 선택해주세요.",
+                hint: "오수와 우수를 분리하는 분류식이 기본(1.0)이고, 한 관으로 같이 보내는 합류식은 배율이 더 높아요(1.1).",
+                choices: [{ label: "분류식", value: "분류식" }, { label: "합류식", value: "합류식" }],
+            },
+            {
+                id: "지역특성", type: "choice",
+                ask: "지역특성을 선택해주세요.",
+                hint: "내륙이 기본(1.0)이고, 도서지역은 배율이 더 높아요(1.3).",
+                choices: [{ label: "내륙", value: "내륙" }, { label: "도서", value: "도서" }],
+            },
+            {
+                id: "과업기간일수", type: "number",
+                ask: "과업 수행 기간은 며칠인가요?",
+                hint: "착수일로부터 며칠 안에 끝내야 하는지를 과업지시서 예정공정표에 넣어드릴게요.",
+                placeholder: "예: 240",
+            },
+        ];
+
+        // ── 질문 대본 — 「상수도관망 관리 표준품셈」(2023.01 공표, 산업통상자원부) 제3장.
+        // yongyeok/functions/serviceBlueprint/leakDetection/calc.js와 1:1 대응. variant 없음.
+        // 입력 축이 15개(소블록개소수+각종 연장·횟수·건수)로 다른 바구니보다 훨씬 많다 — 품셈
+        // 원문 자체가 환산계수 코드 19개(①~⑲)를 각자 독립된 수량으로 받기 때문.
+        const LEAK_DETECTION_QUESTIONS = [
+            {
+                id: "용역명", type: "text",
+                ask: "안녕하세요. AI채팅이 상수도관망 누수탐사 용역 산출내역서와 과업지시서 작성을 도와드릴게요.\n먼저, 이번 용역의 정식 명칭이 뭔가요?",
+                hint: "과업지시서 표지와 본문에 그대로 들어갑니다.",
+                placeholder: "예: OO시 상수도관망 누수탐사 용역",
+            },
+            {
+                id: "발주기관명", type: "text",
+                ask: "발주하시는 기관(또는 회사) 이름을 알려주세요.",
+                placeholder: "예: OO시청",
+            },
+            {
+                id: "과업대상지", type: "text",
+                ask: "사업 대상지 위치를 알려주세요.",
+                placeholder: "예: OO시 OO동 일원",
+            },
+            {
+                id: "소블록개소수", type: "number",
+                ask: "누수탐사 대상 소블록은 몇 개소인가요?",
+                hint: "경계밸브조사·블록고립확인·단계시험·원격누수감시·성과보고서 작성까지, 이 바구니 핵심 업무 대부분이 이 개소수를 기준으로 산정돼요.",
+                placeholder: "예: 10",
+            },
+            {
+                id: "현황조사연장", type: "number",
+                ask: "현장시설물 현황조사가 필요한 관로(송수·배수·급수관) 연장은 몇 km인가요?",
+                placeholder: "예: 25",
+            },
+            {
+                id: "대상구간계량기수", type: "number",
+                ask: "대상구간의 계량기 수는 몇 개소인가요?",
+                hint: "방금 입력한 현황조사 연장과 나눠서 '단위연장당 계량기수'를 계산해요 — 이 값으로 하수도 유수조사·노면음청 조사·상관식 누수탐사(복잡도)와 계량기 청음조사(밀집도)의 보정계수가 자동으로 정해집니다(25미만/25~55/55이상 3단계).",
+                placeholder: "예: 500",
+            },
+            {
+                id: "유량측정횟수", type: "number",
+                ask: "유량 측정은 몇 회 필요한가요?",
+                hint: "유량계가 설치돼 있지 않거나 데이터를 받을 수 없어 휴대용 초음파 유량계로 직접 측정해야 하는 횟수예요.",
+                placeholder: "예: 4",
+            },
+            {
+                id: "유량분석횟수", type: "number",
+                ask: "유량 분석은 몇 회 필요한가요?",
+                hint: "기 설치된 유량계 데이터를 활용해 분석하는 횟수예요.",
+                placeholder: "예: 4",
+            },
+            {
+                id: "수압측정횟수", type: "number",
+                ask: "수압 측정은 몇 회 필요한가요?",
+                placeholder: "예: 4",
+            },
+            {
+                id: "수압분석횟수", type: "number",
+                ask: "수압 분석은 몇 회 필요한가요?",
+                placeholder: "예: 4",
+            },
+            {
+                id: "하수관로연장", type: "number",
+                ask: "하수도 유수조사가 필요한 하수관로 연장은 몇 km인가요?",
+                hint: "하수도 내 유량 급증이나 염소 반응 시험으로 누수 의심 관로를 선정하는 조사예요. 필요 없으면 0으로 입력해주세요.",
+                placeholder: "예: 5",
+            },
+            {
+                id: "급수전개소수", type: "number",
+                ask: "계량기 청음조사 대상 급수전은 몇 전인가요?",
+                hint: "필요 없으면 0으로 입력해주세요(오른쪽 문진표 이용).",
+                placeholder: "예: 2000",
+            },
+            {
+                id: "관로연장", type: "number",
+                ask: "노면음청 조사 대상 관로 연장은 몇 km인가요?",
+                hint: "전자식 누수탐지기로 밸브류·관로 노선을 따라 누수를 탐사하는 가장 기본적인 방법이에요.",
+                placeholder: "예: 25",
+            },
+            {
+                id: "관로조사연장", type: "number",
+                ask: "관로노선 확인조사가 필요한 관로 연장은 몇 km인가요?",
+                hint: "누수음은 확인됐지만 관망도상에 관로가 없는 경우, 공사흔적 등으로 매설위치를 확인하는 조사예요. 필요 없으면 0으로 입력해주세요.",
+                placeholder: "예: 3",
+            },
+            {
+                id: "관로탐사연장", type: "number",
+                ask: "상관식 누수탐사가 필요한 관로 연장은 몇 km인가요?",
+                hint: "데이터로거로 누수음을 수집해 전파속도·도달시간 차이로 누수 위치를 정밀하게 찾는 방법이에요. 필요 없으면 0으로 입력해주세요.",
+                placeholder: "예: 2",
+            },
+            {
+                id: "누수확인조사건수", type: "number",
+                ask: "누수확인 조사(천공조사)는 몇 건 필요한가요?",
+                hint: "누수음은 확인됐지만 실제 누수인지 천공으로 재확인해야 하는 건수예요. 필요 없으면 0으로 입력해주세요.",
+                placeholder: "예: 5",
+            },
+            {
+                id: "누수복구입회건수", type: "number",
+                ask: "누수복구 입회는 몇 건 필요한가요?",
+                placeholder: "예: 3",
+            },
+            {
+                id: "누수민원대응건수", type: "number",
+                ask: "누수민원 대응은 몇 건 예상되나요?",
+                placeholder: "예: 2",
+            },
+            {
+                id: "과업기간일수", type: "number",
+                ask: "과업 수행 기간은 며칠인가요?",
+                hint: "착수일로부터 며칠 안에 끝내야 하는지를 과업지시서 예정공정표에 넣어드릴게요.",
+                placeholder: "예: 180",
+            },
+        ];
+
+        // ── 질문 대본 — 「상수도관망 관리 표준품셈」제4장(상수도관망시설의 점검·정비).
+        // yongyeok/functions/serviceBlueprint/valveInspection/calc.js와 1:1 대응. variant 없음,
+        // 보정계수도 없음(원문 자체에 보정계수 열이 없는 유일한 바구니) — 시설물 종류·관경구간별
+        // 개소수 19개를 그대로 입력받는다(0이면 해당 시설물이 대상에 없다는 뜻, 전부 선택 사항).
+        const VALVE_INSPECTION_QUESTIONS = [
+            {
+                id: "용역명", type: "text",
+                ask: "안녕하세요. AI채팅이 상수도관망시설 점검·정비 용역 산출내역서와 과업지시서 작성을 도와드릴게요.\n먼저, 이번 용역의 정식 명칭이 뭔가요?",
+                hint: "과업지시서 표지와 본문에 그대로 들어갑니다.",
+                placeholder: "예: OO시 상수도관망시설 점검·정비 용역",
+            },
+            {
+                id: "발주기관명", type: "text",
+                ask: "발주하시는 기관(또는 회사) 이름을 알려주세요.",
+                placeholder: "예: OO시청",
+            },
+            {
+                id: "과업대상지", type: "text",
+                ask: "사업 대상지 위치를 알려주세요.",
+                placeholder: "예: OO시 OO동 일원",
+            },
+            {
+                id: "관로연장", type: "number",
+                ask: "상태점검 대상 관로(송수관로·배수관로) 연장은 몇 km인가요?",
+                hint: "없으면 0으로 입력해주세요(오른쪽 문진표 이용).",
+                placeholder: "예: 50",
+            },
+            {
+                id: "가압시설개소수", type: "number",
+                ask: "상태점검 대상 가압시설(관로상 소형가압펌프 시설)은 몇 개소인가요?",
+                hint: "취수펌프·송수펌프는 제외돼요. 없으면 0으로 입력해주세요.",
+                placeholder: "예: 3",
+            },
+            {
+                id: "제수밸브실_200이하", type: "number",
+                ask: "제수밸브실(200mm 이하) 상태점검은 몇 개소인가요?",
+                hint: "없으면 0으로 입력해주세요(오른쪽 문진표 이용).",
+                placeholder: "예: 20",
+            },
+            {
+                id: "제수밸브실_350이하", type: "number",
+                ask: "제수밸브실(350mm 이하) 상태점검은 몇 개소인가요?",
+                placeholder: "예: 10",
+            },
+            {
+                id: "제수밸브실_400_700", type: "number",
+                ask: "제수밸브실(400mm 이상~700mm 이하) 상태점검은 몇 개소인가요?",
+                placeholder: "예: 5",
+            },
+            {
+                id: "제수밸브실_800_1600", type: "number",
+                ask: "제수밸브실(800mm 이상~1,600mm 이하) 상태점검은 몇 개소인가요?",
+                placeholder: "예: 2",
+            },
+            {
+                id: "제수밸브실_1650이상", type: "number",
+                ask: "제수밸브실(1,650mm 이상) 상태점검은 몇 개소인가요?",
+                placeholder: "예: 1",
+            },
+            {
+                id: "밸브보호통원형밸브실개소수", type: "number",
+                ask: "밸브보호통 또는 원형밸브실 내 제수밸브 점검은 몇 개소인가요?",
+                hint: "인력 출입이 불가능한 소형·중형 밸브실이에요(중간밸브·분기밸브·경계밸브 등).",
+                placeholder: "예: 15",
+            },
+            {
+                id: "공기밸브실개소수", type: "number",
+                ask: "공기밸브실 상태점검은 몇 개소인가요?",
+                placeholder: "예: 8",
+            },
+            {
+                id: "이토밸브실개소수", type: "number",
+                ask: "이토밸브실 상태점검은 몇 개소인가요?",
+                placeholder: "예: 6",
+            },
+            {
+                id: "신축관실_700이하", type: "number",
+                ask: "신축관실(700mm 이하) 상태점검은 몇 개소인가요?",
+                placeholder: "예: 2",
+            },
+            {
+                id: "신축관실_800_1600", type: "number",
+                ask: "신축관실(800mm 이상~1,600mm 이하) 상태점검은 몇 개소인가요?",
+                placeholder: "예: 1",
+            },
+            {
+                id: "신축관실_1650이상", type: "number",
+                ask: "신축관실(1,650mm 이상) 상태점검은 몇 개소인가요?",
+                placeholder: "예: 0",
+            },
+            {
+                id: "안전감압밸브실개소수", type: "number",
+                ask: "안전밸브실 및 감압밸브실 상태점검은 몇 개소인가요?",
+                placeholder: "예: 4",
+            },
+            {
+                id: "분해제수밸브_350이하", type: "number",
+                ask: "분해점검 대상 제수밸브(350mm 이하, 기어박스가 있는 버터플라이밸브)는 몇 개소인가요?",
+                hint: "주기적인 분해점검이 필요한 밸브만 해당돼요. 없으면 0으로 입력해주세요.",
+                placeholder: "예: 5",
+            },
+            {
+                id: "분해제수밸브_400_700", type: "number",
+                ask: "분해점검 대상 제수밸브(400mm 이상~700mm 이하)는 몇 개소인가요?",
+                placeholder: "예: 2",
+            },
+            {
+                id: "분해제수밸브_800_1600", type: "number",
+                ask: "분해점검 대상 제수밸브(800mm 이상~1,600mm 이하)는 몇 개소인가요?",
+                placeholder: "예: 1",
+            },
+            {
+                id: "분해제수밸브_1650이상", type: "number",
+                ask: "분해점검 대상 제수밸브(1,650mm 이상)는 몇 개소인가요?",
+                placeholder: "예: 0",
+            },
+            {
+                id: "분해공기밸브개소수", type: "number",
+                ask: "분해점검 대상 공기밸브는 몇 개소인가요?",
+                placeholder: "예: 3",
+            },
+            {
+                id: "과업기간일수", type: "number",
+                ask: "과업 수행 기간은 며칠인가요?",
+                hint: "착수일로부터 며칠 안에 끝내야 하는지를 과업지시서 예정공정표에 넣어드릴게요.",
+                placeholder: "예: 180",
+            },
+        ];
+
+        // ── 질문 대본 — 「상수도관망 관리 표준품셈」제5장(상수도관망도 작성).
+        // yongyeok/functions/serviceBlueprint/networkMapping/calc.js와 1:1 대응. variant 없음.
+        const NETWORK_MAPPING_QUESTIONS = [
+            {
+                id: "용역명", type: "text",
+                ask: "안녕하세요. AI채팅이 상수도관망도 작성 용역 산출내역서와 과업지시서 작성을 도와드릴게요.\n먼저, 이번 용역의 정식 명칭이 뭔가요?",
+                hint: "과업지시서 표지와 본문에 그대로 들어갑니다.",
+                placeholder: "예: OO시 상수도관망도 작성 용역",
+            },
+            {
+                id: "발주기관명", type: "text",
+                ask: "발주하시는 기관(또는 회사) 이름을 알려주세요.",
+                placeholder: "예: OO시청",
+            },
+            {
+                id: "과업대상지", type: "text",
+                ask: "사업 대상지 위치를 알려주세요.",
+                placeholder: "예: OO시 OO동 일원",
+            },
+            {
+                id: "소블록개소수", type: "number",
+                ask: "대상 소블록은 몇 개소인가요?",
+                hint: "자료수집및준비·밸브류조사및탐사 업무가 이 개소수를 기준으로 산정돼요.",
+                placeholder: "예: 10",
+            },
+            {
+                id: "현황조사연장", type: "number",
+                ask: "현장시설물 현황조사가 필요한 관로(송수·배수·급수관) 연장은 몇 km인가요?",
+                placeholder: "예: 25",
+            },
+            {
+                id: "대상구간계량기수", type: "number",
+                ask: "대상구간의 계량기 수는 몇 개소인가요?",
+                hint: "현황조사 연장과 나눠서 '단위연장당 계량기수'를 계산해요 — 이 값으로 급수전조사의 밀집도 보정계수가 자동으로 정해집니다(25미만/25~55/55이상 3단계).",
+                placeholder: "예: 500",
+            },
+            {
+                id: "관로탐사연장", type: "number",
+                ask: "관로탐사(관로탐지기로 매설위치·심도 조사)가 필요한 연장은 몇 km인가요?",
+                hint: "GPR 탐사·확인굴착은 제외돼요. 없으면 0으로 입력해주세요.",
+                placeholder: "예: 20",
+            },
+            {
+                id: "관로조사연장", type: "number",
+                ask: "관로노선 확인조사가 필요한 연장은 몇 km인가요?",
+                hint: "밸브방향·터파기흔적·관로표지못·주민인터뷰 등으로 급수관 위치를 조사하는 업무예요. 없으면 0으로 입력해주세요.",
+                placeholder: "예: 3",
+            },
+            {
+                id: "급수전개소수", type: "number",
+                ask: "급수전조사 대상은 몇 전인가요?",
+                hint: "없으면 0으로 입력해주세요(오른쪽 문진표 이용).",
+                placeholder: "예: 2000",
+            },
+            {
+                id: "관망도작성연장", type: "number",
+                ask: "관망도 전산화·속성정보 입력 대상 관로 연장은 몇 km인가요?",
+                placeholder: "예: 25",
+            },
+            {
+                id: "전산화관망도보유", type: "choice",
+                ask: "발주청이 이미 전산화된 관망도(CAD·GIS 파일)를 보유하고 있나요?",
+                hint: "보유 중이면 관망도 작성 업무 배율이 0.3으로 줄고, 없으면 1.0 그대로 적용돼요(신규 작성 부담이 훨씬 크기 때문).",
+                choices: [{ label: "보유하고 있음", value: true }, { label: "없음(신규 작성)", value: false }],
+            },
+            {
+                id: "과업기간일수", type: "number",
+                ask: "과업 수행 기간은 며칠인가요?",
+                hint: "착수일로부터 며칠 안에 끝내야 하는지를 과업지시서 예정공정표에 넣어드릴게요.",
+                placeholder: "예: 180",
+            },
+        ];
+
+        // ── 질문 대본 — 「상수도관망 관리 표준품셈」제6장(블록시스템 구축 기본계획).
+        // yongyeok/functions/serviceBlueprint/blockSystemPlanning/calc.js와 1:1 대응. variant 없음.
+        const BLOCK_SYSTEM_PLANNING_QUESTIONS = [
+            {
+                id: "용역명", type: "text",
+                ask: "안녕하세요. AI채팅이 블록시스템 구축 기본계획 용역 산출내역서와 과업지시서 작성을 도와드릴게요.\n먼저, 이번 용역의 정식 명칭이 뭔가요?",
+                hint: "과업지시서 표지와 본문에 그대로 들어갑니다.",
+                placeholder: "예: OO시 블록시스템 구축 기본계획 용역",
+            },
+            {
+                id: "발주기관명", type: "text",
+                ask: "발주하시는 기관(또는 회사) 이름을 알려주세요.",
+                placeholder: "예: OO시청",
+            },
+            {
+                id: "과업대상지", type: "text",
+                ask: "사업 대상지 위치를 알려주세요.",
+                placeholder: "예: OO시 OO동 일원",
+            },
+            {
+                id: "소블록개소수", type: "number",
+                ask: "블록시스템 구축 대상 소블록은 몇 개소인가요?",
+                hint: "자료수집및준비·밸브류조사및탐사·블록고립확인조사와 '3.블록시스템 구축 기본계획 수립' 단계의 모든 업무가 이 개소수를 기준으로 산정돼요.",
+                placeholder: "예: 10",
+            },
+            {
+                id: "사업성격", type: "choice",
+                ask: "대상지역에 블록시스템이 이미 1개소 이상 구축돼 있나요?",
+                hint: "구축·운영 중이면 배율이 0.3으로 크게 줄고, 구축은 됐지만 운영 안 하면 0.5, 아예 미구축이면 1.0 그대로예요(신규 구축 부담이 가장 크기 때문). '3.블록시스템 구축 기본계획 수립' 단계 전체에 적용돼요.",
+                choices: [
+                    { label: "구축 및 운영 중", value: "구축운영" },
+                    { label: "구축은 됐지만 운영 안 함", value: "구축미운영" },
+                    { label: "미구축(신규)", value: "미구축" },
+                ],
+            },
+            {
+                id: "현황조사연장", type: "number",
+                ask: "현장시설물 현황조사가 필요한 관로 연장은 몇 km인가요?",
+                placeholder: "예: 25",
+            },
+            {
+                id: "대상구간계량기수", type: "number",
+                ask: "대상구간의 계량기 수는 몇 개소인가요?",
+                hint: "현황조사 연장과 나눠서 '단위연장당 계량기수'를 계산해요 — 이 값으로 밸브류조사및탐사(복잡도)와 수용가조사(밀집도)의 보정계수가 자동으로 정해집니다.",
+                placeholder: "예: 500",
+            },
+            {
+                id: "관로탐사연장", type: "number",
+                ask: "블록고립 확인을 위한 정밀 관로탐사 연장은 몇 km인가요?",
+                hint: "관망도상의 특이구간(미확인관로 등)을 정밀 조사하는 연장이에요. GPR 탐사·확인굴착은 제외돼요. 없으면 0으로 입력해주세요.",
+                placeholder: "예: 20",
+            },
+            {
+                id: "관로조사연장", type: "number",
+                ask: "관로노선 확인조사 연장은 몇 km인가요?",
+                hint: "없으면 0으로 입력해주세요(오른쪽 문진표 이용).",
+                placeholder: "예: 3",
+            },
+            {
+                id: "밸브개소수", type: "number",
+                ask: "밸브기능진단 대상 경계·내부밸브는 몇 개소인가요?",
+                placeholder: "예: 50",
+            },
+            {
+                id: "구간개소수", type: "number",
+                ask: "구간고립 확인조사 대상 관로구간은 몇 구간인가요?",
+                hint: "불명관에 의한 고립 실패 시 확인이 필요한 구간이에요. 없으면 0으로 입력해주세요.",
+                placeholder: "예: 5",
+            },
+            {
+                id: "관리블록개소수", type: "number",
+                ask: "관리블록 고립확인 대상은 몇 개소인가요?",
+                hint: "소블록 내에 별도 가압·감압계획이 필요하거나 대수용가 등으로 별도 관리가 필요한 구역이에요. 없으면 0으로 입력해주세요.",
+                placeholder: "예: 3",
+            },
+            {
+                id: "유량분석횟수", type: "number",
+                ask: "유량 분석(기 설치된 유량계 활용)은 몇 회 필요한가요?",
+                placeholder: "예: 4",
+            },
+            {
+                id: "유량측정횟수", type: "number",
+                ask: "유량 측정(유량계 미설치 구간)은 몇 회 필요한가요?",
+                placeholder: "예: 4",
+            },
+            {
+                id: "수압측정횟수", type: "number",
+                ask: "수압 측정은 몇 회 필요한가요?",
+                placeholder: "예: 4",
+            },
+            {
+                id: "급수패턴측정개소수", type: "number",
+                ask: "대수용가 급수패턴 측정은 몇 개소인가요?",
+                hint: "사용량이 많은 아파트 등 대수용가로 인한 인근 출수불량 여부를 검토하는 업무예요. 없으면 0으로 입력해주세요.",
+                placeholder: "예: 2",
+            },
+            {
+                id: "급수전개소수", type: "number",
+                ask: "수용가조사 대상 급수전은 몇 전인가요?",
+                hint: "없으면 0으로 입력해주세요(오른쪽 문진표 이용).",
+                placeholder: "예: 2000",
+            },
+            {
+                id: "과업기간일수", type: "number",
+                ask: "과업 수행 기간은 며칠인가요?",
+                hint: "착수일로부터 며칠 안에 끝내야 하는지를 과업지시서 예정공정표에 넣어드릴게요.",
+                placeholder: "예: 180",
             },
         ];
 
@@ -2068,6 +2766,195 @@
                 fileSuffix: "상수도",
                 supportsExtraRequirements: false, // 과업지시서 추가조항 삽입(anchor) 기능은 이 바구니엔 아직 없음
             },
+            simpleSewage: {
+                label: "간이공공하수처리시설(기본설계·실시설계·기본및실시설계)",
+                설명: "강우 시 공공하수처리시설로 유입되는 하수가 일시적으로 증가할 때 신속히 처리해 방류하는 간이공공하수처리시설을 설계하는 용역. 설계 단계와 시설용량 기준으로 산정.",
+                questions: SIMPLE_SEWAGE_QUESTIONS,
+                calcFn: calculateSimpleSewageFee,
+                genFn: generateSimpleSewageDocuments,
+                previewFn: previewSimpleSewageDirective,
+                buildCalcInput: (a) => ({
+                    단계: a.단계,
+                    시설용량: a.시설용량,
+                    기타인허가지원건수: a.기타인허가지원건수 || 0,
+                    공사성격: a.공사성격, 시설위치특성: a.시설위치특성, 처리특성: a.처리특성,
+                }),
+                buildGenInput: (a) => ({
+                    용역명: a.용역명, 발주기관명: a.발주기관명, 과업대상지: a.과업대상지, 과업기간일수: a.과업기간일수,
+                    단계: a.단계,
+                    시설용량: a.시설용량,
+                    기타인허가지원건수: a.기타인허가지원건수 || 0,
+                    공사성격: a.공사성격, 시설위치특성: a.시설위치특성, 처리특성: a.처리특성,
+                }),
+                fileSuffix: "간이공공하수처리시설",
+                supportsExtraRequirements: false,
+            },
+            treatmentFacility: {
+                label: "하수처리시설 설계(기본설계·실시설계·기본및실시설계)",
+                설명: "하수도법에 따라 하수처리구역 내 발생하는 하수를 처리해 공공수역에 방류하는 하수처리시설을 설계하는 용역. 설계 단계와 총 시설용량 기준으로 산정.",
+                questions: TREATMENT_FACILITY_QUESTIONS,
+                calcFn: calculateTreatmentFacilityFee,
+                genFn: generateTreatmentFacilityDocuments,
+                previewFn: previewTreatmentFacilityDirective,
+                buildCalcInput: (a) => ({
+                    단계: a.단계,
+                    총시설용량: a.총시설용량,
+                    기술협의횟수: a.기술협의횟수 || 0,
+                    인허가지원건수: a.인허가지원건수 || 0,
+                    공사성격: a.공사성격, 시설위치특성: a.시설위치특성, 지역특성: a.지역특성,
+                    운영특성: a.운영특성, 처리특성: a.처리특성, 통합발주처리시설수: a.통합발주처리시설수 || 1,
+                }),
+                buildGenInput: (a) => ({
+                    용역명: a.용역명, 발주기관명: a.발주기관명, 과업대상지: a.과업대상지, 과업기간일수: a.과업기간일수,
+                    단계: a.단계,
+                    총시설용량: a.총시설용량,
+                    기술협의횟수: a.기술협의횟수 || 0,
+                    인허가지원건수: a.인허가지원건수 || 0,
+                    공사성격: a.공사성격, 시설위치특성: a.시설위치특성, 지역특성: a.지역특성,
+                    운영특성: a.운영특성, 처리특성: a.처리특성, 통합발주처리시설수: a.통합발주처리시설수 || 1,
+                }),
+                fileSuffix: "하수처리시설",
+                supportsExtraRequirements: false,
+            },
+            sewerPipe: {
+                label: "하수관로 설계(기본설계·실시설계·기본및실시설계)",
+                설명: "하수도법에 따라 오수·우수를 수집·이송하는 하수관로를 최적의 노선·단면·경사·매설위치·관종으로 설계하는 용역. 설계 단계와 관로연장 기준으로 산정.",
+                questions: SEWER_PIPE_QUESTIONS,
+                calcFn: calculateSewerPipeFee,
+                genFn: generateSewerPipeDocuments,
+                previewFn: previewSewerPipeDirective,
+                buildCalcInput: (a) => ({
+                    단계: a.단계,
+                    관로연장: a.관로연장,
+                    중계펌프장용량: a.중계펌프장용량 || 0,
+                    기술협의횟수: a.기술협의횟수 || 0,
+                    인허가지원건수: a.인허가지원건수 || 0,
+                    관직경: a.관직경, 배제방식: a.배제방식, 지역특성: a.지역특성,
+                }),
+                buildGenInput: (a) => ({
+                    용역명: a.용역명, 발주기관명: a.발주기관명, 과업대상지: a.과업대상지, 과업기간일수: a.과업기간일수,
+                    단계: a.단계,
+                    관로연장: a.관로연장,
+                    중계펌프장용량: a.중계펌프장용량 || 0,
+                    기술협의횟수: a.기술협의횟수 || 0,
+                    인허가지원건수: a.인허가지원건수 || 0,
+                    관직경: a.관직경, 배제방식: a.배제방식, 지역특성: a.지역특성,
+                }),
+                fileSuffix: "하수관로",
+                supportsExtraRequirements: false,
+            },
+            leakDetection: {
+                label: "상수도관망 누수탐사",
+                설명: "유량·수압분석으로 대상지역의 유수율과 블록 적정고립 여부를 파악하고, 누수량이 많은 블록의 우선순위를 선정해 누수를 탐사·적출하는 용역. 기존 관을 세척만 하는 '상수도관망 세척'과는 다른 바구니임.",
+                questions: LEAK_DETECTION_QUESTIONS,
+                calcFn: calculateLeakDetectionFee,
+                genFn: generateLeakDetectionDocuments,
+                previewFn: previewLeakDetectionDirective,
+                buildCalcInput: (a) => ({
+                    소블록개소수: a.소블록개소수, 현황조사연장: a.현황조사연장 || 0, 대상구간계량기수: a.대상구간계량기수 || 0,
+                    유량측정횟수: a.유량측정횟수 || 0, 유량분석횟수: a.유량분석횟수 || 0,
+                    수압측정횟수: a.수압측정횟수 || 0, 수압분석횟수: a.수압분석횟수 || 0,
+                    하수관로연장: a.하수관로연장 || 0, 급수전개소수: a.급수전개소수 || 0,
+                    관로연장: a.관로연장 || 0, 관로조사연장: a.관로조사연장 || 0, 관로탐사연장: a.관로탐사연장 || 0,
+                    누수확인조사건수: a.누수확인조사건수 || 0, 누수복구입회건수: a.누수복구입회건수 || 0, 누수민원대응건수: a.누수민원대응건수 || 0,
+                }),
+                buildGenInput: (a) => ({
+                    용역명: a.용역명, 발주기관명: a.발주기관명, 과업대상지: a.과업대상지, 과업기간일수: a.과업기간일수,
+                    소블록개소수: a.소블록개소수, 현황조사연장: a.현황조사연장 || 0, 대상구간계량기수: a.대상구간계량기수 || 0,
+                    유량측정횟수: a.유량측정횟수 || 0, 유량분석횟수: a.유량분석횟수 || 0,
+                    수압측정횟수: a.수압측정횟수 || 0, 수압분석횟수: a.수압분석횟수 || 0,
+                    하수관로연장: a.하수관로연장 || 0, 급수전개소수: a.급수전개소수 || 0,
+                    관로연장: a.관로연장 || 0, 관로조사연장: a.관로조사연장 || 0, 관로탐사연장: a.관로탐사연장 || 0,
+                    누수확인조사건수: a.누수확인조사건수 || 0, 누수복구입회건수: a.누수복구입회건수 || 0, 누수민원대응건수: a.누수민원대응건수 || 0,
+                }),
+                fileSuffix: "누수탐사",
+                supportsExtraRequirements: false,
+            },
+            valveInspection: {
+                label: "상수도관망시설 점검·정비",
+                설명: "상수관로·밸브실 및 밸브류·가압시설에 대한 상태점검 및 분해점검으로 수도시설의 성능을 유지·관리하는 용역. 측정·시험, 경상정비는 필요시 직접경비로 별도 계상함.",
+                questions: VALVE_INSPECTION_QUESTIONS,
+                calcFn: calculateValveInspectionFee,
+                genFn: generateValveInspectionDocuments,
+                previewFn: previewValveInspectionDirective,
+                buildCalcInput: (a) => ({
+                    관로연장: a.관로연장 || 0, 가압시설개소수: a.가압시설개소수 || 0,
+                    제수밸브실_200이하: a.제수밸브실_200이하 || 0, 제수밸브실_350이하: a.제수밸브실_350이하 || 0,
+                    제수밸브실_400_700: a.제수밸브실_400_700 || 0, 제수밸브실_800_1600: a.제수밸브실_800_1600 || 0,
+                    제수밸브실_1650이상: a.제수밸브실_1650이상 || 0,
+                    밸브보호통원형밸브실개소수: a.밸브보호통원형밸브실개소수 || 0,
+                    공기밸브실개소수: a.공기밸브실개소수 || 0, 이토밸브실개소수: a.이토밸브실개소수 || 0,
+                    신축관실_700이하: a.신축관실_700이하 || 0, 신축관실_800_1600: a.신축관실_800_1600 || 0, 신축관실_1650이상: a.신축관실_1650이상 || 0,
+                    안전감압밸브실개소수: a.안전감압밸브실개소수 || 0,
+                    분해제수밸브_350이하: a.분해제수밸브_350이하 || 0, 분해제수밸브_400_700: a.분해제수밸브_400_700 || 0,
+                    분해제수밸브_800_1600: a.분해제수밸브_800_1600 || 0, 분해제수밸브_1650이상: a.분해제수밸브_1650이상 || 0,
+                    분해공기밸브개소수: a.분해공기밸브개소수 || 0,
+                }),
+                buildGenInput: (a) => ({
+                    용역명: a.용역명, 발주기관명: a.발주기관명, 과업대상지: a.과업대상지, 과업기간일수: a.과업기간일수,
+                    관로연장: a.관로연장 || 0, 가압시설개소수: a.가압시설개소수 || 0,
+                    제수밸브실_200이하: a.제수밸브실_200이하 || 0, 제수밸브실_350이하: a.제수밸브실_350이하 || 0,
+                    제수밸브실_400_700: a.제수밸브실_400_700 || 0, 제수밸브실_800_1600: a.제수밸브실_800_1600 || 0,
+                    제수밸브실_1650이상: a.제수밸브실_1650이상 || 0,
+                    밸브보호통원형밸브실개소수: a.밸브보호통원형밸브실개소수 || 0,
+                    공기밸브실개소수: a.공기밸브실개소수 || 0, 이토밸브실개소수: a.이토밸브실개소수 || 0,
+                    신축관실_700이하: a.신축관실_700이하 || 0, 신축관실_800_1600: a.신축관실_800_1600 || 0, 신축관실_1650이상: a.신축관실_1650이상 || 0,
+                    안전감압밸브실개소수: a.안전감압밸브실개소수 || 0,
+                    분해제수밸브_350이하: a.분해제수밸브_350이하 || 0, 분해제수밸브_400_700: a.분해제수밸브_400_700 || 0,
+                    분해제수밸브_800_1600: a.분해제수밸브_800_1600 || 0, 분해제수밸브_1650이상: a.분해제수밸브_1650이상 || 0,
+                    분해공기밸브개소수: a.분해공기밸브개소수 || 0,
+                }),
+                fileSuffix: "점검정비",
+                supportsExtraRequirements: false,
+            },
+            networkMapping: {
+                label: "상수도관망도 작성",
+                설명: "지하에 매설된 상수도관로(송수관·배수관·급수관)와 밸브시설·계량기 현황을 조사해 CAD·GIS 형태의 관망도와 속성정보 데이터베이스를 작성하는 용역.",
+                questions: NETWORK_MAPPING_QUESTIONS,
+                calcFn: calculateNetworkMappingFee,
+                genFn: generateNetworkMappingDocuments,
+                previewFn: previewNetworkMappingDirective,
+                buildCalcInput: (a) => ({
+                    소블록개소수: a.소블록개소수 || 0, 현황조사연장: a.현황조사연장 || 0, 대상구간계량기수: a.대상구간계량기수 || 0,
+                    관로탐사연장: a.관로탐사연장 || 0, 관로조사연장: a.관로조사연장 || 0, 급수전개소수: a.급수전개소수 || 0,
+                    관망도작성연장: a.관망도작성연장 || 0, 전산화관망도보유: !!a.전산화관망도보유,
+                }),
+                buildGenInput: (a) => ({
+                    용역명: a.용역명, 발주기관명: a.발주기관명, 과업대상지: a.과업대상지, 과업기간일수: a.과업기간일수,
+                    소블록개소수: a.소블록개소수 || 0, 현황조사연장: a.현황조사연장 || 0, 대상구간계량기수: a.대상구간계량기수 || 0,
+                    관로탐사연장: a.관로탐사연장 || 0, 관로조사연장: a.관로조사연장 || 0, 급수전개소수: a.급수전개소수 || 0,
+                    관망도작성연장: a.관망도작성연장 || 0, 전산화관망도보유: !!a.전산화관망도보유,
+                }),
+                fileSuffix: "관망도작성",
+                supportsExtraRequirements: false,
+            },
+            blockSystemPlanning: {
+                label: "블록시스템 구축 기본계획",
+                설명: "평상시 수질·수압·수량관리와 효율적인 누수관리, 재난·사고 시 신속 대처가 가능하도록 기존 관망을 대·중·소블록으로 분할하는 기본계획을 수립하는 용역.",
+                questions: BLOCK_SYSTEM_PLANNING_QUESTIONS,
+                calcFn: calculateBlockSystemPlanningFee,
+                genFn: generateBlockSystemPlanningDocuments,
+                previewFn: previewBlockSystemPlanningDirective,
+                buildCalcInput: (a) => ({
+                    소블록개소수: a.소블록개소수 || 0, 사업성격: a.사업성격,
+                    현황조사연장: a.현황조사연장 || 0, 대상구간계량기수: a.대상구간계량기수 || 0,
+                    관로탐사연장: a.관로탐사연장 || 0, 관로조사연장: a.관로조사연장 || 0,
+                    밸브개소수: a.밸브개소수 || 0, 구간개소수: a.구간개소수 || 0, 관리블록개소수: a.관리블록개소수 || 0,
+                    유량분석횟수: a.유량분석횟수 || 0, 유량측정횟수: a.유량측정횟수 || 0, 수압측정횟수: a.수압측정횟수 || 0,
+                    급수패턴측정개소수: a.급수패턴측정개소수 || 0, 급수전개소수: a.급수전개소수 || 0,
+                }),
+                buildGenInput: (a) => ({
+                    용역명: a.용역명, 발주기관명: a.발주기관명, 과업대상지: a.과업대상지, 과업기간일수: a.과업기간일수,
+                    소블록개소수: a.소블록개소수 || 0, 사업성격: a.사업성격,
+                    현황조사연장: a.현황조사연장 || 0, 대상구간계량기수: a.대상구간계량기수 || 0,
+                    관로탐사연장: a.관로탐사연장 || 0, 관로조사연장: a.관로조사연장 || 0,
+                    밸브개소수: a.밸브개소수 || 0, 구간개소수: a.구간개소수 || 0, 관리블록개소수: a.관리블록개소수 || 0,
+                    유량분석횟수: a.유량분석횟수 || 0, 유량측정횟수: a.유량측정횟수 || 0, 수압측정횟수: a.수압측정횟수 || 0,
+                    급수패턴측정개소수: a.급수패턴측정개소수 || 0, 급수전개소수: a.급수전개소수 || 0,
+                }),
+                fileSuffix: "블록시스템구축기본계획",
+                supportsExtraRequirements: false,
+            },
             road: {
                 label: "도로(타당성조사·기본설계·실시설계·타당성조사및기본설계·기본설계및실시설계)",
                 설명: "도로를 새로 내거나 확장하는 공사의 설계 용역. 설계 단계(타당성조사~기본설계및실시설계) 중 하나를 고르면 그 단계에 맞는 질문만 물어보고, 노선연장·교량·터널 포함 여부 기준으로 산정.",
@@ -2190,6 +3077,13 @@
             { label: "하천", keys: ["river"] },
             { label: "댐", keys: ["dam"] },
             { label: "상수도", keys: ["waterworks", "pipecleaning"] },
+            { label: "하수도(간이공공하수처리시설)", keys: ["simpleSewage"] },
+            { label: "상수도관망관리(누수탐사)", keys: ["leakDetection"] },
+            { label: "상수도관망관리(점검·정비)", keys: ["valveInspection"] },
+            { label: "상수도관망관리(관망도 작성)", keys: ["networkMapping"] },
+            { label: "상수도관망관리(블록시스템 구축)", keys: ["blockSystemPlanning"] },
+            { label: "하수도설계(처리시설)", keys: ["treatmentFacility"] },
+            { label: "하수도설계(관로)", keys: ["sewerPipe"] },
             { label: "환경영향평가", keys: ["environment", "post_eia"] },
             { label: "교통영향평가", keys: ["traffic"] },
             { label: "안전성 검토", keys: ["design_safety_review"] },
@@ -2203,6 +3097,7 @@
         let pendingMode = null; // 질문 대본 흐름이 아닌 별도 입력을 기다리는 중인지(예: 추가요구사항 자유 텍스트)
         let lastTechnicalRows = []; // 품셈 계산 결과 — AI에게 "이미 포함된 항목"으로 알려줘서 중복 조항을 막는 용도
         let extraRequirementItems = []; // 사용자가 확인한 과업지시서 추가 조항(문장 배열)
+        let paragraphEdits = []; // 사용자가 확인한 본문 문단 수정 [{index, revisedText}] (2026-12-19)
 
         // ── 내역서 초안 보기 + 자연어 수정(2026-12-15) ──────────────────────────────
         // 문진표가 끝나고 계산 결과(초안)가 뜨면 awaitingDraftFeedback을 켜서, 그 다음부터
@@ -2261,6 +3156,7 @@
             pendingMode = null;
             lastTechnicalRows = [];
             extraRequirementItems = [];
+            paragraphEdits = [];
             awaitingDraftFeedback = false;
             itemAdjustments = [];
             currentRates = {};
@@ -2961,52 +3857,80 @@
         // 사용자 확인 없이 그대로 꽂으면 안 된다는 원칙).
         // 과업지시서 초안을 사이드바(문진표가 뜨던 그 자리)에 미리보기로 띄운다 — 실제로
         // 다운로드될 hwpx를 서버가 그대로 만들어서 글자만 뽑아 돌려주는 거라(이용권 소진 없음),
-        // 미리보기와 완성본이 항상 100% 일치한다(2026-12-16). 실패해도 치명적이지 않아서
-        // (추가조항 확인 자체엔 지장 없음) 조용히 무시한다.
-        async function refreshDirectivePreview(highlight) {
+        // 미리보기와 완성본이 항상 100% 일치한다(2026-12-16). 실패해도 치명적이지 않지만(추가조항
+        // 확인 자체엔 지장 없음) "사이드바가 반영 안 된 것처럼 보인다"는 혼란을 막기 위해
+        // 조용히 무시하지 않고 푸터에 짧게 알린다(2026-12-19).
+        async function refreshDirectivePreview(highlight, newlyAddedTexts) {
             const svc = SERVICES[currentService];
             if (!svc.previewFn) return;
             try {
-                const genInput = Object.assign({}, svc.buildGenInput(answers), { 추가요구사항: extraRequirementItems });
+                const genInput = Object.assign({}, svc.buildGenInput(answers), { 추가요구사항: extraRequirementItems, 문단수정: paragraphEdits });
                 const { data } = await svc.previewFn(genInput);
-                renderDirectivePreviewPanel(data.previewText || '', highlight);
+                renderDirectivePreviewPanel(data.previewText || '', highlight, newlyAddedTexts);
             } catch (e) {
-                // 미리보기 실패는 무시 — 최종 생성에는 영향 없음
+                $('panelFooter').textContent = '미리보기를 새로고침하지 못했어요(최종 파일에는 정상 반영됩니다) — ' + (e.message || String(e));
             }
         }
 
-        function renderDirectivePreviewPanel(text, highlight) {
+        // highlight=true면 "방금 반영된 조항" 위치를 찾아 그쪽으로 스크롤하고, 문단을 위→아래
+        // 순서로 하나씩 나타나게(촤라락) 해서 사용자 지시가 실제로 반영됐음을 눈으로 확인시켜준다
+        // (2026-12-19) — 예전엔 전체를 한 번에 그려넣고 맨 위로 스크롤을 리셋해버려서, 새로 추가된
+        // 내용이 대개 문서 뒷부분에 들어가는데도 안 보이고 "반영 안 된 것 같다"는 오해를 샀다.
+        function renderDirectivePreviewPanel(text, highlight, newlyAddedTexts) {
             const panel = $('sidePanel');
             panel.classList.remove('hidden');
             panel.querySelector('.panel-header h2').textContent = '📄 과업지시서 미리보기';
             panel.querySelector('.panel-header .lede').textContent =
                 '완성되면 다운로드할 과업지시서예요. 추가로 반영하고 싶은 내용은 왼쪽 채팅창에 말씀해주세요.';
             $('panelProgressBar').style.width = '100%';
-            $('panelFooter').textContent = extraRequirementItems.length ? `추가 조항 ${extraRequirementItems.length}건 반영됨` : '초안 그대로';
+            $('panelFooter').textContent = (() => {
+                const parts = [];
+                if (extraRequirementItems.length) parts.push(`추가 조항 ${extraRequirementItems.length}건`);
+                if (paragraphEdits.length) parts.push(`본문 수정 ${paragraphEdits.length}건`);
+                return parts.length ? parts.join(' · ') + ' 반영됨' : '초안 그대로';
+            })();
             const body = $('panelBody');
-            body.innerHTML = `<pre class="directive-preview-text${highlight ? ' just-updated' : ''}">${escapeHtml(text)}</pre>`;
+            const lines = text.split('\n');
+            const lineHtml = lines.map((line, i) =>
+                `<span class="directive-line" style="animation-delay:${Math.min(i * 16, 900)}ms">${escapeHtml(line) || '&nbsp;'}</span>`
+            ).join('\n');
+            body.innerHTML = `<pre class="directive-preview-text">${lineHtml}</pre>`;
+
             if (highlight) {
-                const el = body.querySelector('.directive-preview-text');
-                setTimeout(() => { if (el) el.classList.remove('just-updated'); }, 1600);
+                let targetIdx = -1;
+                if (newlyAddedTexts && newlyAddedTexts.length) {
+                    const needle = newlyAddedTexts[0].slice(0, 20);
+                    targetIdx = lines.findIndex((l) => l.includes(needle));
+                }
+                requestAnimationFrame(() => {
+                    const spans = body.querySelectorAll('.directive-line');
+                    const target = targetIdx >= 0 ? spans[targetIdx] : spans[spans.length - 1];
+                    if (target) target.scrollIntoView({ block: 'center' });
+                });
+            } else {
+                body.scrollTop = 0;
             }
-            body.scrollTop = 0;
         }
 
         // 과업지시서 초안을 보여주고, 사용자가 "완료"를 누르기 전까지 몇 번이고 추가 요구사항을
         // 받아 반영할 수 있게 반복 호출되는 진입점이다(2026-12-16) — 이전엔 한 번 물어보고 바로
-        // 최종 생성으로 넘어갔는데, 이제 사이드바에서 계속 내용을 보며 고칠 수 있다.
-        function askExtraRequirements() {
-            refreshDirectivePreview(false);
+        // 최종 생성으로 넘어갔는데, 이제 사이드바에서 계속 내용을 보며 고칠 수 있다. skipRefresh는
+        // 이미 직전 호출(okBtn/상태확인/안내 등)에서 패널을 최신 상태로 그려둔 경우에 쓴다 — 여기서
+        // 또 refreshDirectivePreview(false)를 부르면 방금 보여준 "촤라락" 스크롤 위치를 맨 위로
+        // 덮어써버리기 때문(2026-12-19).
+        function askExtraRequirements(skipRefresh) {
+            if (!skipRefresh) refreshDirectivePreview(false);
             showComposer(false);
-            const bubble = appendBubble('system', extraRequirementItems.length
-                ? '반영했어요. 더 추가하고 싶은 내용이 있으신가요? 없으면 아래 버튼을 눌러주세요.'
-                : '과업지시서 초안을 오른쪽에 띄워드렸어요. 추가로 반영하고 싶은 요구사항이 있으신가요?<br>자유롭게 적어주시면 조항 문구로 정리해드릴게요. 없으면 아래 버튼을 눌러주세요.');
+            const hasAny = extraRequirementItems.length || paragraphEdits.length;
+            const bubble = appendBubble('system', hasAny
+                ? '반영했어요. 더 추가·수정하고 싶은 내용이 있으신가요? 없으면 아래 버튼을 눌러주세요.'
+                : '과업지시서 초안을 오른쪽에 띄워드렸어요. 추가하거나 고치고 싶은 내용이 있으신가요?<br>자유롭게 적어주시면 반영해드릴게요. 없으면 아래 버튼을 눌러주세요.');
             const row = document.createElement('div');
             row.className = 'bubble-doc-choice';
             const doneBtn = document.createElement('button');
             doneBtn.type = 'button';
             doneBtn.className = 'btn btn-secondary';
-            doneBtn.textContent = extraRequirementItems.length ? '완료, 최종 파일 만들어주세요' : '없음, 바로 만들어주세요';
+            doneBtn.textContent = hasAny ? '완료, 최종 파일 만들어주세요' : '없음, 바로 만들어주세요';
             doneBtn.addEventListener('click', () => { row.remove(); appendBubble('user', '완료'); runGenerate(); });
             row.appendChild(doneBtn);
             bubble.appendChild(row);
@@ -3014,19 +3938,97 @@
 
             pendingMode = 'extraRequirement';
             showComposer(true, 'text');
-            inputEl.placeholder = '예: 중간보고를 1회 추가로 넣어주세요';
+            inputEl.placeholder = '예: 중간보고를 1회 추가로 넣어주세요 / 착수 기한을 10일로 바꿔주세요';
         }
 
+        // 자유 텍스트가 들어오면 먼저 "뭘 원하는 건지"부터 분류한다(2026-12-19) — 예전엔 뭐가
+        // 오든 무조건 draftAdditionalDirectiveClauses로 밀어넣어 조항 문구를 억지로 뽑으려 했는데,
+        // "내가 말한 거 반영했지?" 같은 조항도 질문도 아닌 말에서 어색한 에러만 뜨던 문제를 해결.
         async function submitExtraRequirement(text) {
             showComposer(false);
-            appendBubble('system', '요청하신 내용을 과업지시서 조항으로 정리하고 있어요...');
+            const thinking = appendBubble('system', '요청하신 내용을 확인해볼게요...');
             try {
-                const svc = SERVICES[currentService];
+                const { data } = await interpretDirectiveRequest({
+                    사용자요청: text, 서비스타입: currentService, 기존항목: extraRequirementItems,
+                });
+                const action = (data.result || {}).action;
+
+                if (action === 'calc_change') {
+                    thinking.textContent = '내역서를 수정하는 내용은 새로고침 후 새로 작성해주세요.';
+                    askExtraRequirements(true);
+                    return;
+                }
+                if (action === 'status_check') {
+                    const lines = [];
+                    extraRequirementItems.forEach((it, i) => lines.push(`${i + 1}. (추가) ${escapeHtml(it)}`));
+                    paragraphEdits.forEach((e, i) => lines.push(`${i + 1}. (수정) ${escapeHtml(e.revisedText)}`));
+                    thinking.innerHTML = lines.length ? '지금까지 반영된 내용이에요:<br>' + lines.join('<br>') : '아직 반영한 내용은 없어요.';
+                    askExtraRequirements(true);
+                    return;
+                }
+                if (action === 'edit_paragraph') {
+                    thinking.textContent = '수정할 부분을 찾고 있어요...';
+                    const { data: editData } = await draftParagraphEdit({ 사용자요청: text, 서비스타입: currentService });
+                    if (!editData.found) {
+                        thinking.textContent = '어느 부분을 수정하고 싶으신지 콕 집어 다시 말씀해주실래요? (원문 일부를 그대로 인용해주시면 더 정확해요)';
+                        askExtraRequirements(true);
+                        return;
+                    }
+                    thinking.remove();
+                    const editHtml = '<div class="bubble-markdown"><p>이렇게 바꿔볼까요?</p>' +
+                        `<p><b>기존:</b> ${escapeHtml(editData.originalText)}</p>` +
+                        `<p><b>수정:</b> ${escapeHtml(editData.revisedText)}</p></div>`;
+                    const editBubble = appendBubble('system', editHtml);
+
+                    const editRow = document.createElement('div');
+                    editRow.className = 'bubble-doc-choice';
+                    const editOkBtn = document.createElement('button');
+                    editOkBtn.type = 'button';
+                    editOkBtn.className = 'btn btn-primary';
+                    editOkBtn.textContent = '네, 이대로 반영해주세요';
+                    editOkBtn.addEventListener('click', async () => {
+                        editRow.remove();
+                        paragraphEdits = paragraphEdits.filter((e) => e.index !== editData.index)
+                            .concat([{ index: editData.index, revisedText: editData.revisedText }]);
+                        await refreshDirectivePreview(true, [editData.revisedText]);
+                        askExtraRequirements(true);
+                    });
+                    const editRetryBtn = document.createElement('button');
+                    editRetryBtn.type = 'button';
+                    editRetryBtn.className = 'btn btn-secondary';
+                    editRetryBtn.textContent = '다시 적을게요';
+                    editRetryBtn.addEventListener('click', () => { editRow.remove(); askExtraRequirements(true); });
+                    editRow.appendChild(editOkBtn);
+                    editRow.appendChild(editRetryBtn);
+                    editBubble.appendChild(editRow);
+                    scrollToBottom();
+                    return;
+                }
+                if (action === 'question') {
+                    const panelText = (document.querySelector('#panelBody .directive-preview-text') || {}).textContent || '';
+                    try {
+                        const { data: ans } = await explainTerm({ 현재맥락: panelText.slice(0, 1000), 사용자질문: text });
+                        thinking.innerHTML = escapeHtml(ans.answer).replace(/\n/g, '<br>');
+                    } catch (e) {
+                        thinking.textContent = '설명을 가져오는 중 문제가 생겼어요: ' + (e.message || String(e));
+                    }
+                    askExtraRequirements(true);
+                    return;
+                }
+                if (action === 'clarify') {
+                    thinking.textContent = (data.result || {}).message || '어떤 걸 도와드리면 될지 다시 한 번 말씀해주실래요?';
+                    askExtraRequirements(true);
+                    return;
+                }
+
+                // action === 'add_clause' (기본값 포함)
+                thinking.textContent = '요청하신 내용을 과업지시서 조항으로 정리하고 있어요...';
                 const 기존항목 = lastTechnicalRows.map((r) => r.세부항목 || r.업무구분).filter(Boolean).concat(extraRequirementItems);
-                const { data } = await draftAdditionalDirectiveClauses({
+                const { data: clauseData } = await draftAdditionalDirectiveClauses({
                     서비스타입: currentService, 기존항목, 사용자요청: text,
                 });
-                const items = data.items || [];
+                const items = clauseData.items || [];
+                thinking.remove();
                 const html = '<div class="bubble-markdown"><p>이렇게 정리해봤어요 — 과업지시서에 이대로 추가할까요?</p><ul>' +
                     items.map((it) => `<li>${escapeHtml(it)}</li>`).join('') + '</ul></div>';
                 const bubble = appendBubble('system', html);
@@ -3040,21 +4042,21 @@
                 okBtn.addEventListener('click', async () => {
                     row.remove();
                     extraRequirementItems = extraRequirementItems.concat(items);
-                    await refreshDirectivePreview(true);
-                    askExtraRequirements();
+                    await refreshDirectivePreview(true, items);
+                    askExtraRequirements(true);
                 });
                 const retryBtn = document.createElement('button');
                 retryBtn.type = 'button';
                 retryBtn.className = 'btn btn-secondary';
                 retryBtn.textContent = '다시 적을게요';
-                retryBtn.addEventListener('click', () => { row.remove(); askExtraRequirements(); });
+                retryBtn.addEventListener('click', () => { row.remove(); askExtraRequirements(true); });
                 row.appendChild(okBtn);
                 row.appendChild(retryBtn);
                 bubble.appendChild(row);
                 scrollToBottom();
             } catch (e) {
-                appendBubble('system', '요청을 정리하는 중 문제가 생겼어요: ' + escapeHtml(e.message || String(e)));
-                askExtraRequirements();
+                thinking.textContent = '요청을 확인하는 중 문제가 생겼어요: ' + (e.message || String(e));
+                askExtraRequirements(true);
             }
         }
 
@@ -3064,6 +4066,7 @@
                 const svc = SERVICES[currentService];
                 const genInput = Object.assign({}, svc.buildGenInput(answers), { rates: currentRates, 조정항목: itemAdjustments });
                 if (extraRequirementItems.length) genInput.추가요구사항 = extraRequirementItems;
+                if (paragraphEdits.length) genInput.문단수정 = paragraphEdits;
                 const { data } = await svc.genFn(genInput);
                 // 조정한 품목이 있으면 엑셀의 "4.일위대가"/"5.투입인원수 산정" 탭에 노란색으로
                 // 표시해뒀다고 안내한다 — 어디가 품셈 표준값과 다른지 사용자가 바로 확인할 수

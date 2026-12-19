@@ -84,7 +84,7 @@ const WATER_FACILITY = (base1, base2) => ({
   fields: { 수역시설: { field: "항만수역시설면적", base: base1 }, 항로준설: { field: "항로준설수역시설면적", base: base2 } },
   alpha: 0.8, slope: 0.003,
 });
-const BACK_LAND = (base) => ({ kind: "asIs", field: "배후부지면적", base, alpha: 0.4, slope: 0.001 });
+const BACK_LAND = (base) => ({ kind: "flatOne", field: "배후부지면적", base, alpha: 0.4, slope: 0.001 });
 const BREAKWATER = (base) => ({ kind: "asIs", field: "방파제연장", base, alpha: 0.7, slope: 0.0002 });
 const BERTH = (base) => ({ kind: "asIs", field: "접안시설연장", base, alpha: 0.9, slope: 0.003 });
 const REVETMENT = (base) => ({ kind: "asIs", field: "호안연장", base, alpha: 0.5, slope: 0.001 });
@@ -131,6 +131,11 @@ function resolveCode(variant, code, phase, input, row) {
   }
   if (cfg.kind === "asIs") {
     return thresholdAsIs(input[cfg.field], cfg.base, cfg.alpha, cfg.slope);
+  }
+  // 2026-12-19 추가: ⑥배후부지면적은 "미만 구간: 1(flat)"로 다른 asIs 항목들과 다름(원본 "22번" 폴더
+  // 이미지 대조로 확인) — ①②와 같은 thresholdFlatOne을 쓰되 phase 구분 없는 단일 alpha로 호출.
+  if (cfg.kind === "flatOne") {
+    return thresholdFlatOne(input[cfg.field], cfg.base, cfg.alpha, cfg.slope);
   }
   if (cfg.kind === "asIsDual") {
     const sub = (row && row.환산입력 && cfg.fields[row.환산입력]) || cfg.fields.수역시설;
