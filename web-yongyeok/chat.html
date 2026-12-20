@@ -3548,7 +3548,7 @@
             window.addEventListener('mousemove', (e) => {
                 if (!dragging) return;
                 const newWidth = window.innerWidth - e.clientX;
-                panel.style.width = Math.min(640, Math.max(300, newWidth)) + 'px';
+                panel.style.width = Math.min(960, Math.max(300, newWidth)) + 'px';
             });
             window.addEventListener('mouseup', () => { dragging = false; document.body.style.userSelect = ''; });
         })();

@@ -94,7 +94,15 @@ async function extractReadableText(hwpxBuf) {
   const paragraphs = [];
   for (const name of sectionNames) {
     const xml = await zip.file(name).async("string");
-    for (const m of xml.matchAll(/<hp:t>([^<]*)<\/hp:t>/g)) paragraphs.push(m[1]);
+    // hwpx 문단(<hp:p>) 하나가 서식 차이(굵게, {{토큰}} 치환 등)로 여러 <hp:run>/<hp:t>로
+    // 쪼개져 있는 경우가 흔하다 — 예: "가. 과업의 규모 : " 런 하나 + "{{면적}}" 치환 결과 런
+    // 하나. 과거엔 <hp:t>마다 줄바꿈을 넣어서 같은 문단인데도 화면에서 줄이 갈라져 보였다
+    // (2026-12-20). 문단 단위로 런을 모두 이어붙인 뒤 문단 사이에만 줄바꿈을 넣는다.
+    for (const p of xml.matchAll(/<hp:p\b[^>]*>([\s\S]*?)<\/hp:p>/g)) {
+      let text = "";
+      for (const t of p[1].matchAll(/<hp:t>([^<]*)<\/hp:t>/g)) text += t[1];
+      paragraphs.push(text);
+    }
   }
   return paragraphs.join("\n");
 }
