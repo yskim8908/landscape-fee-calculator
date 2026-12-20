@@ -128,7 +128,11 @@ exports.interpretDirectiveRequest = onCall(
       throw new HttpsError("invalid-argument", "요청이 너무 길어요(500자 이내로 줄여주세요).");
     }
     const 서비스타입 = data.서비스타입 === "traffic" ? "traffic" : "environment";
-    const 서비스명 = 서비스타입 === "traffic" ? "교통영향평가" : "소규모 환경영향평가";
+    // 바구니가 20여 개로 늘면서 "traffic이냐 아니냐" 이분법으로는 AI 프롬프트에 들어갈 서비스명을
+    // 정확히 못 박는다(2026-12-20) — 클라이언트가 SERVICES[key].label을 그대로 보내주면 그걸
+    // 쓰고, 혹시 안 보내는 옛 호출이 남아있어도 기존 이분법으로 자연스럽게 대체된다.
+    const 서비스명 = String(data.서비스명 || "").trim().slice(0, 60) ||
+      (서비스타입 === "traffic" ? "교통영향평가" : "소규모 환경영향평가");
     const 기존항목 = Array.isArray(data.기존항목)
       ? data.기존항목.map((v) => String(v)).filter(Boolean).slice(0, 30)
       : [];
@@ -200,7 +204,8 @@ exports.draftAdditionalDirectiveClauses = onCall(
 
     const data = request.data || {};
     const 서비스타입 = data.서비스타입 === "traffic" ? "traffic" : "environment";
-    const 서비스명 = 서비스타입 === "traffic" ? "교통영향평가" : "소규모 환경영향평가";
+    const 서비스명 = String(data.서비스명 || "").trim().slice(0, 60) ||
+      (서비스타입 === "traffic" ? "교통영향평가" : "소규모 환경영향평가");
     const 기존항목 = Array.isArray(data.기존항목) ? data.기존항목.map((v) => String(v)).filter(Boolean) : [];
     const 사용자요청 = String(data.사용자요청 || "").trim();
     if (!사용자요청) {
@@ -259,6 +264,35 @@ exports.draftAdditionalDirectiveClauses = onCall(
 // AI가 의도치 않게 다른 표현까지 바꿀 수 있어 위험 — 최소 수정만 하도록 강제). 여기서 만든
 // 결과도 조항 추가와 마찬가지로 클라이언트가 사용자에게 수정 전/후를 먼저 보여주고 확인받은
 // 뒤에만 generate 호출에 실려 들어간다.
+// 바구니(SERVICES 키) → 실제 serviceBlueprint 폴더명 + (있다면) 입력값에서 템플릿 variant를
+// 뽑아내는 검증함수. 환경·교통은 템플릿이 directive.hwpx 하나뿐이라 변환 없이 바로 쓰지만,
+// 나머지 바구니는 폴더명이 SERVICES 키와 다르거나(post_eia→postEnvironmentalMonitoring 등)
+// 설계 단계별로 템플릿 파일이 여러 개라(basic/detail/...), 실제 generate/preview 함수가 쓰는
+// 것과 같은 assert*Input을 그대로 재사용해 variant를 구해야 사용자가 실제로 받을 문서와
+// 문단 번호가 어긋나지 않는다(2026-12-20, buildDirective 공용화 작업의 일부).
+const DIRECTIVE_TEMPLATE_RESOLVERS = {
+  environment: { folder: "environment" },
+  traffic: { folder: "traffic" },
+  pipecleaning: { folder: "pipecleaning" },
+  post_eia: { folder: "postEnvironmentalMonitoring", assert: (d) => assertPostEiaInput(d) },
+  design_safety_review: { folder: "designSafetyReview", assert: (d) => assertDfsInput(d) },
+  waterworks: { folder: "waterworks", assert: (d) => assertWaterworksInput(d) },
+  simpleSewage: { folder: "simpleSewage", assert: (d) => assertSimpleSewageInput(d) },
+  treatmentFacility: { folder: "treatmentFacility", assert: (d) => assertTreatmentFacilityInput(d) },
+  sewerPipe: { folder: "sewerPipe", assert: (d) => assertSewerPipeInput(d) },
+  leakDetection: { folder: "leakDetection" },
+  valveInspection: { folder: "valveInspection" },
+  networkMapping: { folder: "networkMapping" },
+  blockSystemPlanning: { folder: "blockSystemPlanning" },
+  road: { folder: "road", assert: (d) => assertRoadInput(d) },
+  railway: { folder: "railway", assert: (d) => assertRailwayInput(d) },
+  railwayTrack: { folder: "railwayTrack", assert: (d) => assertRailwayTrackInput(d) },
+  port: { folder: "port", assert: (d) => assertPortInput(d) },
+  river: { folder: "river", assert: (d) => assertRiverInput(d) },
+  dam: { folder: "dam", assert: (d) => assertDamInput(d) },
+  landscape: { folder: "landscape", assert: (d) => assertLandscapeInput(d) },
+};
+
 exports.draftParagraphEdit = onCall(
   { secrets: [ONEPORT_API_KEY], memory: "256MiB", timeoutSeconds: 30 },
   async (request) => {
@@ -271,17 +305,34 @@ exports.draftParagraphEdit = onCall(
     if (사용자요청.length > 500) {
       throw new HttpsError("invalid-argument", "요청이 너무 길어요(500자 이내로 줄여주세요).");
     }
-    const 서비스타입 = data.서비스타입 === "traffic" ? "traffic" : "environment";
+    const resolver = DIRECTIVE_TEMPLATE_RESOLVERS[data.서비스타입] || DIRECTIVE_TEMPLATE_RESOLVERS.environment;
 
-    const templatePath = path.join(__dirname, "serviceBlueprint", 서비스타입, "templates", "directive.hwpx");
-    const zip = await JSZip.loadAsync(fs.readFileSync(templatePath));
-    const sectionNames = Object.keys(zip.files).filter((n) => /^Contents\/section\d+\.xml$/i.test(n));
-    // sectionNames가 1개뿐이라(환경·교통 템플릿 둘 다 section0.xml 하나) 여러 섹션에 걸친 번호
-    // 꼬임 걱정은 없지만, 혹시 템플릿이 여러 섹션으로 늘어나도 안전하도록 순서대로 이어붙인다.
-    let paragraphTexts = [];
-    for (const name of sectionNames) {
-      const xml = await zip.file(name).async("string");
-      paragraphTexts = paragraphTexts.concat(extractEditableParagraphs(xml).map((p) => p.text));
+    // 어떤 이유로든(필수 입력값 누락 등) variant를 못 구해도 문단 수정은 "있으면 좋은" 보조
+    // 기능이라 — 과업지시서 자체는 이미 받은 그대로 안전하므로 — 에러 대신 조용히 찾지 못한
+    // 것으로 처리한다(기존 "index:-1 → found:false" 설계와 같은 원칙).
+    let variant = null;
+    if (resolver.assert) {
+      try {
+        variant = resolver.assert(data).variant || null;
+      } catch {
+        return { found: false };
+      }
+    }
+    const templateFileName = `${variant || "directive"}.hwpx`;
+    const templatePath = path.join(__dirname, "serviceBlueprint", resolver.folder, "templates", templateFileName);
+    let paragraphTexts;
+    try {
+      const zip = await JSZip.loadAsync(fs.readFileSync(templatePath));
+      const sectionNames = Object.keys(zip.files).filter((n) => /^Contents\/section\d+\.xml$/i.test(n));
+      // sectionNames가 1개뿐인 템플릿이 대부분이라 여러 섹션에 걸친 번호 꼬임 걱정은 없지만,
+      // 혹시 템플릿이 여러 섹션으로 늘어나도 안전하도록 순서대로 이어붙인다.
+      paragraphTexts = [];
+      for (const name of sectionNames) {
+        const xml = await zip.file(name).async("string");
+        paragraphTexts = paragraphTexts.concat(extractEditableParagraphs(xml).map((p) => p.text));
+      }
+    } catch {
+      return { found: false };
     }
     if (!paragraphTexts.length) return { found: false };
 
@@ -706,6 +757,40 @@ function insertClausesAfterAnchor(xml, anchor, extraXml) {
   if (idx === -1) return xml;
   const insertPos = idx + anchor.length;
   return xml.slice(0, insertPos) + extraXml + xml.slice(insertPos);
+}
+
+// ── "발주기관 추가 요구사항" 삽입 공용 버전(2026-12-20) ──────────────────────────
+// 환경영향평가·교통영향평가는 템플릿 XML을 직접 열어 손으로 앵커 문자열(ENV_ANCHOR 등)과
+// 서식번호(charPrIDRef 등)를 박아뒀지만, 나머지 바구니(20여 개 품셈·수십 개 템플릿)마다 그
+// 작업을 반복하는 건 비현실적이다. 대신 "과업기간/용역기간"을 언급하는 문단을 본문에서 자동으로
+// 찾아 그 바로 뒤에 끼워넣는다 — 모든 과업지시서 템플릿이 공통으로 가진 문단이라 바구니별 앵커를
+// 몰라도 되고, 새 문단의 서식(paraPrIDRef/styleIDRef/charPrIDRef)도 찾아낸 문단 것을 그대로
+// 재사용하므로 템플릿마다 다른 서식 번호를 알아낼 필요가 없다. 앵커를 못 찾으면(템플릿에 해당
+// 문구가 없는 경우) 조용히 건너뛴다 — 추가 조항이 안 들어가는 게, 엉뚱한 위치에 꽂혀 문서가
+// 깨지는 것보다 안전하다는 기존 원칙(insertClausesAfterAnchor)과 동일.
+function findGenericAnchorParagraph(xml) {
+  const paragraphs = extractEditableParagraphs(xml);
+  return paragraphs.find((p) => /과업기간|용역기간|사업기간|수행기간/.test(p.text)) || null;
+}
+
+function buildGenericExtraClausesXml(anchorParagraph, items) {
+  if (!anchorParagraph || !items || !items.length) return "";
+  const paraPrIDRef = (anchorParagraph.xml.match(/paraPrIDRef="(\d+)"/) || [, "0"])[1];
+  const styleIDRef = (anchorParagraph.xml.match(/styleIDRef="(\d+)"/) || [, "0"])[1];
+  const charPrIDRef = (anchorParagraph.xml.match(/charPrIDRef="(\d+)"/) || [, "0"])[1];
+  const heading = hwpxBodyParagraph({ paraPrIDRef, styleIDRef, charPrIDRef, text: "발주기관 추가 요구사항" });
+  const body = items
+    .map((t) => hwpxBodyParagraph({ paraPrIDRef, styleIDRef, charPrIDRef, text: `   - ${t}` }))
+    .join("");
+  return heading + body;
+}
+
+function applyGenericExtraClauses(xml, items) {
+  if (!items || !items.length) return xml;
+  const anchor = findGenericAnchorParagraph(xml);
+  if (!anchor) return xml;
+  const extraXml = buildGenericExtraClausesXml(anchor, items);
+  return xml.slice(0, anchor.end) + extraXml + xml.slice(anchor.end);
 }
 
 // 환경영향평가 과업지시서: "4. 과업기간" 문단(Ⅱ장) 바로 뒤, "5. 과업시 일반사항" 앞에 끼워넣는다.
@@ -2076,7 +2161,7 @@ function buildPipeCleaningSpecialTermsXml({ 관경, 적용공법 }) {
   return heading + body;
 }
 
-async function buildPipeCleaningDirective({ 용역명, 발주기관명, 과업대상지, 세척연장표시, 과업기간표시, 관경, 적용공법 }) {
+async function buildPipeCleaningDirective({ 용역명, 발주기관명, 과업대상지, 세척연장표시, 과업기간표시, 관경, 적용공법, 추가요구사항, 문단수정 }) {
   const templatePath = path.join(__dirname, "serviceBlueprint", "pipecleaning", "templates", "directive.hwpx");
   const zip = await JSZip.loadAsync(fs.readFileSync(templatePath));
   const sectionNames = Object.keys(zip.files).filter((n) => /^Contents\/section\d+\.xml$/i.test(n));
@@ -2094,6 +2179,8 @@ async function buildPipeCleaningDirective({ 용역명, 발주기관명, 과업�
 
   for (const name of sectionNames) {
     let xml = await zip.file(name).async("string");
+    xml = applyParagraphEdits(xml, 문단수정);
+    xml = applyGenericExtraClauses(xml, 추가요구사항);
     xml = insertClausesAfterAnchor(xml, PIPECLEANING_SPECIAL_TERMS_ANCHOR, specialTermsXml);
     xml = xml.replace(/\{\{([^}]+)\}\}/g, (m, token) => {
       const value = valueByToken[token.trim()];
@@ -2128,9 +2215,11 @@ exports.generatePipeCleaningDocuments = onCall({ memory: "512MiB", timeoutSecond
   const 세척연장표시 = pipeCleaningCalc.formatLength(input.세척연장);
   const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
 
+  const 추가요구사항 = sanitizeExtraClauses(data.추가요구사항);
+  const 문단수정 = sanitizeParagraphEdits(data.문단수정);
   const [xlsxBuf, hwpxBuf] = await Promise.all([
     buildPipeCleaningExcel({ 용역명, 발주기관명, 과업대상지, 세척연장표시, 과업기간표시, input, criteriaRows, wageByGrade, criteriaResult, labor, statement, ratiosByItem }),
-    buildPipeCleaningDirective({ 용역명, 발주기관명, 과업대상지, 세척연장표시, 과업기간표시, 관경: input.관경, 적용공법: input.적용공법 }),
+    buildPipeCleaningDirective({ 추가요구사항, 문단수정, 용역명, 발주기관명, 과업대상지, 세척연장표시, 과업기간표시, 관경: input.관경, 적용공법: input.적용공법 }),
   ]);
 
   return {
@@ -2163,7 +2252,9 @@ exports.previewPipeCleaningDirective = onCall({ memory: "256MiB", timeoutSeconds
   const 세척연장표시 = pipeCleaningCalc.formatLength(input.세척연장);
   const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
 
-  const hwpxBuf = await buildPipeCleaningDirective({
+  const 추가요구사항 = sanitizeExtraClauses(data.추가요구사항);
+  const 문단수정 = sanitizeParagraphEdits(data.문단수정);
+  const hwpxBuf = await buildPipeCleaningDirective({ 추가요구사항, 문단수정, 
     용역명, 발주기관명, 과업대상지, 세척연장표시, 과업기간표시, 관경: input.관경, 적용공법: input.적용공법,
   });
   return { previewText: await extractReadableText(hwpxBuf) };
@@ -2454,7 +2545,7 @@ async function buildPostEiaExcel({
   return Buffer.from(await wb.xlsx.writeBuffer());
 }
 
-async function buildPostEiaDirective({ variant, 용역명, 발주기관명, 과업대상지, 규모표시, 과업기간표시 }) {
+async function buildPostEiaDirective({ variant, 용역명, 발주기관명, 과업대상지, 규모표시, 과업기간표시, 추가요구사항, 문단수정 }) {
   const templatePath = path.join(__dirname, "serviceBlueprint", "postEnvironmentalMonitoring", "templates", `${variant}.hwpx`);
   const zip = await JSZip.loadAsync(fs.readFileSync(templatePath));
   const sectionNames = Object.keys(zip.files).filter((n) => /^Contents\/section\d+\.xml$/i.test(n));
@@ -2471,6 +2562,8 @@ async function buildPostEiaDirective({ variant, 용역명, 발주기관명, 과�
 
   for (const name of sectionNames) {
     let xml = await zip.file(name).async("string");
+    xml = applyParagraphEdits(xml, 문단수정);
+    xml = applyGenericExtraClauses(xml, 추가요구사항);
     xml = xml.replace(/\{\{([^}]+)\}\}/g, (m, token) => {
       const value = valueByToken[token.trim()];
       return value != null ? escapeXml(value) : m;
@@ -2504,9 +2597,11 @@ exports.generatePostEnvironmentalMonitoringDocuments = onCall({ memory: "512MiB"
   const 규모표시 = postEiaCalc.formatScale(input.variant, input.scale);
   const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
 
+  const 추가요구사항 = sanitizeExtraClauses(data.추가요구사항);
+  const 문단수정 = sanitizeParagraphEdits(data.문단수정);
   const [xlsxBuf, hwpxBuf] = await Promise.all([
     buildPostEiaExcel({ 용역명, 발주기관명, 과업대상지, 규모표시, 과업기간표시, input, criteriaRows, wageByGrade, criteriaResult, labor, statement, threshold, ratiosByItem }),
-    buildPostEiaDirective({ variant: input.variant, 용역명, 발주기관명, 과업대상지, 규모표시, 과업기간표시 }),
+    buildPostEiaDirective({ 추가요구사항, 문단수정, variant: input.variant, 용역명, 발주기관명, 과업대상지, 규모표시, 과업기간표시 }),
   ]);
 
   return {
@@ -2539,7 +2634,9 @@ exports.previewPostEiaDirective = onCall({ memory: "256MiB", timeoutSeconds: 30 
   const 규모표시 = postEiaCalc.formatScale(input.variant, input.scale);
   const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
 
-  const hwpxBuf = await buildPostEiaDirective({ variant: input.variant, 용역명, 발주기관명, 과업대상지, 규모표시, 과업기간표시 });
+  const 추가요구사항 = sanitizeExtraClauses(data.추가요구사항);
+  const 문단수정 = sanitizeParagraphEdits(data.문단수정);
+  const hwpxBuf = await buildPostEiaDirective({ 추가요구사항, 문단수정, variant: input.variant, 용역명, 발주기관명, 과업대상지, 규모표시, 과업기간표시 });
   return { previewText: await extractReadableText(hwpxBuf) };
 });
 
@@ -2781,7 +2878,7 @@ async function buildDfsExcel({
   return Buffer.from(await wb.xlsx.writeBuffer());
 }
 
-async function buildDfsDirective({ variant, 용역명, 발주기관명, 과업대상지, 공사비표시, 과업기간표시 }) {
+async function buildDfsDirective({ variant, 용역명, 발주기관명, 과업대상지, 공사비표시, 과업기간표시, 추가요구사항, 문단수정 }) {
   const templatePath = path.join(__dirname, "serviceBlueprint", "designSafetyReview", "templates", `${variant}.hwpx`);
   const zip = await JSZip.loadAsync(fs.readFileSync(templatePath));
   const sectionNames = Object.keys(zip.files).filter((n) => /^Contents\/section\d+\.xml$/i.test(n));
@@ -2798,6 +2895,8 @@ async function buildDfsDirective({ variant, 용역명, 발주기관명, 과업�
 
   for (const name of sectionNames) {
     let xml = await zip.file(name).async("string");
+    xml = applyParagraphEdits(xml, 문단수정);
+    xml = applyGenericExtraClauses(xml, 추가요구사항);
     xml = xml.replace(/\{\{([^}]+)\}\}/g, (m, token) => {
       const value = valueByToken[token.trim()];
       return value != null ? escapeXml(value) : m;
@@ -2831,9 +2930,11 @@ exports.generateDesignSafetyReviewDocuments = onCall({ memory: "512MiB", timeout
   const 공사비표시 = dfsCalc.formatConstructionCost(input.공사비);
   const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
 
+  const 추가요구사항 = sanitizeExtraClauses(data.추가요구사항);
+  const 문단수정 = sanitizeParagraphEdits(data.문단수정);
   const [xlsxBuf, hwpxBuf] = await Promise.all([
     buildDfsExcel({ 용역명, 발주기관명, 과업대상지, 공사비표시, 과업기간표시, input, criteriaRows, wageByGrade, criteriaResult, labor, statement, facilityType, ratiosByItem }),
-    buildDfsDirective({ variant: input.variant, 용역명, 발주기관명, 과업대상지, 공사비표시, 과업기간표시 }),
+    buildDfsDirective({ 추가요구사항, 문단수정, variant: input.variant, 용역명, 발주기관명, 과업대상지, 공사비표시, 과업기간표시 }),
   ]);
 
   return {
@@ -2866,7 +2967,9 @@ exports.previewDfsDirective = onCall({ memory: "256MiB", timeoutSeconds: 30 }, a
   const 공사비표시 = dfsCalc.formatConstructionCost(input.공사비);
   const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
 
-  const hwpxBuf = await buildDfsDirective({ variant: input.variant, 용역명, 발주기관명, 과업대상지, 공사비표시, 과업기간표시 });
+  const 추가요구사항 = sanitizeExtraClauses(data.추가요구사항);
+  const 문단수정 = sanitizeParagraphEdits(data.문단수정);
+  const hwpxBuf = await buildDfsDirective({ 추가요구사항, 문단수정, variant: input.variant, 용역명, 발주기관명, 과업대상지, 공사비표시, 과업기간표시 });
   return { previewText: await extractReadableText(hwpxBuf) };
 });
 
@@ -3164,7 +3267,7 @@ async function buildWaterworksExcel({
   return Buffer.from(await wb.xlsx.writeBuffer());
 }
 
-async function buildWaterworksDirective({ variant, 용역명, 발주기관명, 과업대상지, 시설용량표시, 관로연장표시, 과업기간표시, input }) {
+async function buildWaterworksDirective({ variant, 용역명, 발주기관명, 과업대상지, 시설용량표시, 관로연장표시, 과업기간표시, input, 추가요구사항, 문단수정 }) {
   const templatePath = path.join(__dirname, "serviceBlueprint", "waterworks", "templates", `${variant}.hwpx`);
   const zip = await JSZip.loadAsync(fs.readFileSync(templatePath));
   const sectionNames = Object.keys(zip.files).filter((n) => /^Contents\/section\d+\.xml$/i.test(n));
@@ -3183,6 +3286,8 @@ async function buildWaterworksDirective({ variant, 용역명, 발주기관명, �
 
   for (const name of sectionNames) {
     let xml = await zip.file(name).async("string");
+    xml = applyParagraphEdits(xml, 문단수정);
+    xml = applyGenericExtraClauses(xml, 추가요구사항);
     xml = xml.replace(/\{\{([^}]+)\}\}/g, (m, token) => {
       const value = valueByToken[token.trim()];
       return value != null ? escapeXml(value) : m;
@@ -3217,9 +3322,11 @@ exports.generateWaterworksDocuments = onCall({ memory: "512MiB", timeoutSeconds:
   const 관로연장표시 = waterworksCalc.formatLength(input.관로연장);
   const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
 
+  const 추가요구사항 = sanitizeExtraClauses(data.추가요구사항);
+  const 문단수정 = sanitizeParagraphEdits(data.문단수정);
   const [xlsxBuf, hwpxBuf] = await Promise.all([
     buildWaterworksExcel({ 용역명, 발주기관명, 과업대상지, 시설용량표시, 관로연장표시, 과업기간표시, input, criteriaRows, wageByGrade, criteriaResult, labor, statement, ratiosByItem }),
-    buildWaterworksDirective({ variant: input.variant, 용역명, 발주기관명, 과업대상지, 시설용량표시, 관로연장표시, 과업기간표시, input }),
+    buildWaterworksDirective({ 추가요구사항, 문단수정, variant: input.variant, 용역명, 발주기관명, 과업대상지, 시설용량표시, 관로연장표시, 과업기간표시, input }),
   ]);
 
   return {
@@ -3253,7 +3360,9 @@ exports.previewWaterworksDirective = onCall({ memory: "256MiB", timeoutSeconds: 
   const 관로연장표시 = waterworksCalc.formatLength(input.관로연장);
   const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
 
-  const hwpxBuf = await buildWaterworksDirective({
+  const 추가요구사항 = sanitizeExtraClauses(data.추가요구사항);
+  const 문단수정 = sanitizeParagraphEdits(data.문단수정);
+  const hwpxBuf = await buildWaterworksDirective({ 추가요구사항, 문단수정, 
     variant: input.variant, 용역명, 발주기관명, 과업대상지, 시설용량표시, 관로연장표시, 과업기간표시, input,
   });
   return { previewText: await extractReadableText(hwpxBuf) };
@@ -3568,7 +3677,7 @@ async function buildRoadExcel({
   return Buffer.from(await wb.xlsx.writeBuffer());
 }
 
-async function buildRoadDirective({ variant, 용역명, 발주기관명, 과업대상지, 노선연장표시, 과업기간표시, input }) {
+async function buildRoadDirective({ variant, 용역명, 발주기관명, 과업대상지, 노선연장표시, 과업기간표시, input, 추가요구사항, 문단수정 }) {
   const templatePath = path.join(__dirname, "serviceBlueprint", "road", "templates", `${variant}.hwpx`);
   const zip = await JSZip.loadAsync(fs.readFileSync(templatePath));
   const sectionNames = Object.keys(zip.files).filter((n) => /^Contents\/section\d+\.xml$/i.test(n));
@@ -3588,6 +3697,8 @@ async function buildRoadDirective({ variant, 용역명, 발주기관명, 과업�
 
   for (const name of sectionNames) {
     let xml = await zip.file(name).async("string");
+    xml = applyParagraphEdits(xml, 문단수정);
+    xml = applyGenericExtraClauses(xml, 추가요구사항);
     xml = xml.replace(/\{\{([^}]+)\}\}/g, (m, token) => {
       const value = valueByToken[token.trim()];
       return value != null ? escapeXml(value) : m;
@@ -3621,9 +3732,11 @@ exports.generateRoadDocuments = onCall({ memory: "512MiB", timeoutSeconds: 60 },
   const 노선연장표시 = roadCalc.formatLength(input.노선연장);
   const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
 
+  const 추가요구사항 = sanitizeExtraClauses(data.추가요구사항);
+  const 문단수정 = sanitizeParagraphEdits(data.문단수정);
   const [xlsxBuf, hwpxBuf] = await Promise.all([
     buildRoadExcel({ 용역명, 발주기관명, 과업대상지, 노선연장표시, 과업기간표시, input, criteriaRows, wageByGrade, criteriaResult, labor, statement, ratiosByItem }),
-    buildRoadDirective({ variant: input.variant, 용역명, 발주기관명, 과업대상지, 노선연장표시, 과업기간표시, input }),
+    buildRoadDirective({ 추가요구사항, 문단수정, variant: input.variant, 용역명, 발주기관명, 과업대상지, 노선연장표시, 과업기간표시, input }),
   ]);
 
   return {
@@ -3656,7 +3769,9 @@ exports.previewRoadDirective = onCall({ memory: "256MiB", timeoutSeconds: 30 }, 
   const 노선연장표시 = roadCalc.formatLength(input.노선연장);
   const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
 
-  const hwpxBuf = await buildRoadDirective({ variant: input.variant, 용역명, 발주기관명, 과업대상지, 노선연장표시, 과업기간표시, input });
+  const 추가요구사항 = sanitizeExtraClauses(data.추가요구사항);
+  const 문단수정 = sanitizeParagraphEdits(data.문단수정);
+  const hwpxBuf = await buildRoadDirective({ 추가요구사항, 문단수정, variant: input.variant, 용역명, 발주기관명, 과업대상지, 노선연장표시, 과업기간표시, input });
   return { previewText: await extractReadableText(hwpxBuf) };
 });
 
@@ -3932,7 +4047,7 @@ async function buildLandscapeExcel({
 // 다.업무별 주요내용/부록Ⅱ 세부 업무의 정의)을 그대로 근거로 삼아 초안을 생성했다 — 다른 바구니와
 // 달리 실제 공고문 사례를 구하지 못해 품셈 원문 기반으로만 작성한 "초안" 단계이니, 배포 전 한 번
 // 검토를 권한다(§산출근거 라이브러리/43~46. 조경설계(...)에 원문 발췌·업무정의 PDF를 같이 둠).
-async function buildLandscapeDirective({ variant, 용역명, 발주기관명, 과업대상지, 과업기간표시, input }) {
+async function buildLandscapeDirective({ variant, 용역명, 발주기관명, 과업대상지, 과업기간표시, input, 추가요구사항, 문단수정 }) {
   const templatePath = path.join(__dirname, "serviceBlueprint", "landscape", "templates", `${variant}.hwpx`);
   const zip = await JSZip.loadAsync(fs.readFileSync(templatePath));
   const sectionNames = Object.keys(zip.files).filter((n) => /^Contents\/section\d+\.xml$/i.test(n));
@@ -3952,6 +4067,8 @@ async function buildLandscapeDirective({ variant, 용역명, 발주기관명, �
 
   for (const name of sectionNames) {
     let xml = await zip.file(name).async("string");
+    xml = applyParagraphEdits(xml, 문단수정);
+    xml = applyGenericExtraClauses(xml, 추가요구사항);
     xml = xml.replace(/\{\{([^}]+)\}\}/g, (m, token) => {
       const value = valueByToken[token.trim()];
       return value != null ? escapeXml(value) : m;
@@ -3984,9 +4101,11 @@ exports.generateLandscapeDocuments = onCall({ memory: "512MiB", timeoutSeconds: 
 
   const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
 
+  const 추가요구사항 = sanitizeExtraClauses(data.추가요구사항);
+  const 문단수정 = sanitizeParagraphEdits(data.문단수정);
   const [xlsxBuf, hwpxBuf] = await Promise.all([
     buildLandscapeExcel({ 용역명, 발주기관명, 과업대상지, 과업기간표시, input, criteriaRows, wageByGrade, criteriaResult, labor, statement, ratiosByItem }),
-    buildLandscapeDirective({ variant: input.variant, 용역명, 발주기관명, 과업대상지, 과업기간표시, input }),
+    buildLandscapeDirective({ 추가요구사항, 문단수정, variant: input.variant, 용역명, 발주기관명, 과업대상지, 과업기간표시, input }),
   ]);
 
   return {
@@ -4022,7 +4141,9 @@ exports.previewLandscapeDirective = onCall({ memory: "256MiB", timeoutSeconds: 3
   const input = assertLandscapeInput(data);
   const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
 
-  const hwpxBuf = await buildLandscapeDirective({ variant: input.variant, 용역명, 발주기관명, 과업대상지, 과업기간표시, input });
+  const 추가요구사항 = sanitizeExtraClauses(data.추가요구사항);
+  const 문단수정 = sanitizeParagraphEdits(data.문단수정);
+  const hwpxBuf = await buildLandscapeDirective({ 추가요구사항, 문단수정, variant: input.variant, 용역명, 발주기관명, 과업대상지, 과업기간표시, input });
   return { previewText: await extractReadableText(hwpxBuf) };
 });
 
@@ -4323,7 +4444,7 @@ async function buildRailwayExcel({
   return Buffer.from(await wb.xlsx.writeBuffer());
 }
 
-async function buildRailwayDirective({ variant, 용역명, 발주기관명, 과업대상지, 노선연장표시, 과업기간표시, input }) {
+async function buildRailwayDirective({ variant, 용역명, 발주기관명, 과업대상지, 노선연장표시, 과업기간표시, input, 추가요구사항, 문단수정 }) {
   const templatePath = path.join(__dirname, "serviceBlueprint", "railway", "templates", `${variant}.hwpx`);
   const zip = await JSZip.loadAsync(fs.readFileSync(templatePath));
   const sectionNames = Object.keys(zip.files).filter((n) => /^Contents\/section\d+\.xml$/i.test(n));
@@ -4342,6 +4463,8 @@ async function buildRailwayDirective({ variant, 용역명, 발주기관명, 과�
 
   for (const name of sectionNames) {
     let xml = await zip.file(name).async("string");
+    xml = applyParagraphEdits(xml, 문단수정);
+    xml = applyGenericExtraClauses(xml, 추가요구사항);
     xml = xml.replace(/\{\{([^}]+)\}\}/g, (m, token) => {
       const value = valueByToken[token.trim()];
       return value != null ? escapeXml(value) : m;
@@ -4375,9 +4498,11 @@ exports.generateRailwayDocuments = onCall({ memory: "512MiB", timeoutSeconds: 60
   const 노선연장표시 = railwayCalc.formatLength(input.노선연장);
   const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
 
+  const 추가요구사항 = sanitizeExtraClauses(data.추가요구사항);
+  const 문단수정 = sanitizeParagraphEdits(data.문단수정);
   const [xlsxBuf, hwpxBuf] = await Promise.all([
     buildRailwayExcel({ 용역명, 발주기관명, 과업대상지, 노선연장표시, 과업기간표시, input, criteriaRows, wageByGrade, criteriaResult, labor, statement, ratiosByItem }),
-    buildRailwayDirective({ variant: input.variant, 용역명, 발주기관명, 과업대상지, 노선연장표시, 과업기간표시, input }),
+    buildRailwayDirective({ 추가요구사항, 문단수정, variant: input.variant, 용역명, 발주기관명, 과업대상지, 노선연장표시, 과업기간표시, input }),
   ]);
 
   return {
@@ -4410,7 +4535,9 @@ exports.previewRailwayDirective = onCall({ memory: "256MiB", timeoutSeconds: 30 
   const 노선연장표시 = railwayCalc.formatLength(input.노선연장);
   const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
 
-  const hwpxBuf = await buildRailwayDirective({ variant: input.variant, 용역명, 발주기관명, 과업대상지, 노선연장표시, 과업기간표시, input });
+  const 추가요구사항 = sanitizeExtraClauses(data.추가요구사항);
+  const 문단수정 = sanitizeParagraphEdits(data.문단수정);
+  const hwpxBuf = await buildRailwayDirective({ 추가요구사항, 문단수정, variant: input.variant, 용역명, 발주기관명, 과업대상지, 노선연장표시, 과업기간표시, input });
   return { previewText: await extractReadableText(hwpxBuf) };
 });
 
@@ -4713,7 +4840,7 @@ async function buildRailwayTrackExcel({
   return Buffer.from(await wb.xlsx.writeBuffer());
 }
 
-async function buildRailwayTrackDirective({ variant, 용역명, 발주기관명, 과업대상지, 노선연장표시, 과업기간표시, input }) {
+async function buildRailwayTrackDirective({ variant, 용역명, 발주기관명, 과업대상지, 노선연장표시, 과업기간표시, input, 추가요구사항, 문단수정 }) {
   const templatePath = path.join(__dirname, "serviceBlueprint", "railwayTrack", "templates", `${variant}.hwpx`);
   const zip = await JSZip.loadAsync(fs.readFileSync(templatePath));
   const sectionNames = Object.keys(zip.files).filter((n) => /^Contents\/section\d+\.xml$/i.test(n));
@@ -4732,6 +4859,8 @@ async function buildRailwayTrackDirective({ variant, 용역명, 발주기관명,
 
   for (const name of sectionNames) {
     let xml = await zip.file(name).async("string");
+    xml = applyParagraphEdits(xml, 문단수정);
+    xml = applyGenericExtraClauses(xml, 추가요구사항);
     xml = xml.replace(/\{\{([^}]+)\}\}/g, (m, token) => {
       const value = valueByToken[token.trim()];
       return value != null ? escapeXml(value) : m;
@@ -4765,9 +4894,11 @@ exports.generateRailwayTrackDocuments = onCall({ memory: "512MiB", timeoutSecond
   const 노선연장표시 = railwayTrackCalc.formatLength(input.노선연장);
   const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
 
+  const 추가요구사항 = sanitizeExtraClauses(data.추가요구사항);
+  const 문단수정 = sanitizeParagraphEdits(data.문단수정);
   const [xlsxBuf, hwpxBuf] = await Promise.all([
     buildRailwayTrackExcel({ 용역명, 발주기관명, 과업대상지, 노선연장표시, 과업기간표시, input, criteriaRows, wageByGrade, criteriaResult, labor, statement, ratiosByItem }),
-    buildRailwayTrackDirective({ variant: input.variant, 용역명, 발주기관명, 과업대상지, 노선연장표시, 과업기간표시, input }),
+    buildRailwayTrackDirective({ 추가요구사항, 문단수정, variant: input.variant, 용역명, 발주기관명, 과업대상지, 노선연장표시, 과업기간표시, input }),
   ]);
 
   return {
@@ -4799,7 +4930,9 @@ exports.previewRailwayTrackDirective = onCall({ memory: "256MiB", timeoutSeconds
   const 노선연장표시 = railwayTrackCalc.formatLength(input.노선연장);
   const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
 
-  const hwpxBuf = await buildRailwayTrackDirective({ variant: input.variant, 용역명, 발주기관명, 과업대상지, 노선연장표시, 과업기간표시, input });
+  const 추가요구사항 = sanitizeExtraClauses(data.추가요구사항);
+  const 문단수정 = sanitizeParagraphEdits(data.문단수정);
+  const hwpxBuf = await buildRailwayTrackDirective({ 추가요구사항, 문단수정, variant: input.variant, 용역명, 발주기관명, 과업대상지, 노선연장표시, 과업기간표시, input });
   return { previewText: await extractReadableText(hwpxBuf) };
 });
 
@@ -5118,7 +5251,7 @@ async function buildPortExcel({
   return Buffer.from(await wb.xlsx.writeBuffer());
 }
 
-async function buildPortDirective({ variant, 용역명, 발주기관명, 과업대상지, 과업기간표시, input }) {
+async function buildPortDirective({ variant, 용역명, 발주기관명, 과업대상지, 과업기간표시, input, 추가요구사항, 문단수정 }) {
   const templatePath = path.join(__dirname, "serviceBlueprint", "port", "templates", `${variant}.hwpx`);
   const zip = await JSZip.loadAsync(fs.readFileSync(templatePath));
   const sectionNames = Object.keys(zip.files).filter((n) => /^Contents\/section\d+\.xml$/i.test(n));
@@ -5139,6 +5272,8 @@ async function buildPortDirective({ variant, 용역명, 발주기관명, 과업�
 
   for (const name of sectionNames) {
     let xml = await zip.file(name).async("string");
+    xml = applyParagraphEdits(xml, 문단수정);
+    xml = applyGenericExtraClauses(xml, 추가요구사항);
     xml = xml.replace(/\{\{([^}]+)\}\}/g, (m, token) => {
       const value = valueByToken[token.trim()];
       return value != null ? escapeXml(value) : m;
@@ -5171,9 +5306,11 @@ exports.generatePortDocuments = onCall({ memory: "512MiB", timeoutSeconds: 60 },
 
   const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
 
+  const 추가요구사항 = sanitizeExtraClauses(data.추가요구사항);
+  const 문단수정 = sanitizeParagraphEdits(data.문단수정);
   const [xlsxBuf, hwpxBuf] = await Promise.all([
     buildPortExcel({ 용역명, 발주기관명, 과업대상지, 과업기간표시, input, criteriaRows, wageByGrade, criteriaResult, labor, statement, ratiosByItem }),
-    buildPortDirective({ variant: input.variant, 용역명, 발주기관명, 과업대상지, 과업기간표시, input }),
+    buildPortDirective({ 추가요구사항, 문단수정, variant: input.variant, 용역명, 발주기관명, 과업대상지, 과업기간표시, input }),
   ]);
 
   return {
@@ -5204,7 +5341,9 @@ exports.previewPortDirective = onCall({ memory: "256MiB", timeoutSeconds: 30 }, 
   const input = assertPortInput(data);
   const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
 
-  const hwpxBuf = await buildPortDirective({ variant: input.variant, 용역명, 발주기관명, 과업대상지, 과업기간표시, input });
+  const 추가요구사항 = sanitizeExtraClauses(data.추가요구사항);
+  const 문단수정 = sanitizeParagraphEdits(data.문단수정);
+  const hwpxBuf = await buildPortDirective({ 추가요구사항, 문단수정, variant: input.variant, 용역명, 발주기관명, 과업대상지, 과업기간표시, input });
   return { previewText: await extractReadableText(hwpxBuf) };
 });
 
@@ -5505,7 +5644,7 @@ async function buildRiverExcel({
   return Buffer.from(await wb.xlsx.writeBuffer());
 }
 
-async function buildRiverDirective({ variant, 용역명, 발주기관명, 과업대상지, 과업기간표시, input }) {
+async function buildRiverDirective({ variant, 용역명, 발주기관명, 과업대상지, 과업기간표시, input, 추가요구사항, 문단수정 }) {
   const templatePath = path.join(__dirname, "serviceBlueprint", "river", "templates", `${variant}.hwpx`);
   const zip = await JSZip.loadAsync(fs.readFileSync(templatePath));
   const sectionNames = Object.keys(zip.files).filter((n) => /^Contents\/section\d+\.xml$/i.test(n));
@@ -5524,6 +5663,8 @@ async function buildRiverDirective({ variant, 용역명, 발주기관명, 과업
 
   for (const name of sectionNames) {
     let xml = await zip.file(name).async("string");
+    xml = applyParagraphEdits(xml, 문단수정);
+    xml = applyGenericExtraClauses(xml, 추가요구사항);
     xml = xml.replace(/\{\{([^}]+)\}\}/g, (m, token) => {
       const value = valueByToken[token.trim()];
       return value != null ? escapeXml(value) : m;
@@ -5556,9 +5697,11 @@ exports.generateRiverDocuments = onCall({ memory: "512MiB", timeoutSeconds: 60 }
 
   const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
 
+  const 추가요구사항 = sanitizeExtraClauses(data.추가요구사항);
+  const 문단수정 = sanitizeParagraphEdits(data.문단수정);
   const [xlsxBuf, hwpxBuf] = await Promise.all([
     buildRiverExcel({ 용역명, 발주기관명, 과업대상지, 과업기간표시, input, criteriaRows, wageByGrade, criteriaResult, labor, statement, ratiosByItem }),
-    buildRiverDirective({ variant: input.variant, 용역명, 발주기관명, 과업대상지, 과업기간표시, input }),
+    buildRiverDirective({ 추가요구사항, 문단수정, variant: input.variant, 용역명, 발주기관명, 과업대상지, 과업기간표시, input }),
   ]);
 
   return {
@@ -5589,7 +5732,9 @@ exports.previewRiverDirective = onCall({ memory: "256MiB", timeoutSeconds: 30 },
   const input = assertRiverInput(data);
   const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
 
-  const hwpxBuf = await buildRiverDirective({ variant: input.variant, 용역명, 발주기관명, 과업대상지, 과업기간표시, input });
+  const 추가요구사항 = sanitizeExtraClauses(data.추가요구사항);
+  const 문단수정 = sanitizeParagraphEdits(data.문단수정);
+  const hwpxBuf = await buildRiverDirective({ 추가요구사항, 문단수정, variant: input.variant, 용역명, 발주기관명, 과업대상지, 과업기간표시, input });
   return { previewText: await extractReadableText(hwpxBuf) };
 });
 
@@ -5865,7 +6010,7 @@ async function buildDamExcel({
   return Buffer.from(await wb.xlsx.writeBuffer());
 }
 
-async function buildDamDirective({ variant, 용역명, 발주기관명, 과업대상지, 과업기간표시, input }) {
+async function buildDamDirective({ variant, 용역명, 발주기관명, 과업대상지, 과업기간표시, input, 추가요구사항, 문단수정 }) {
   const templatePath = path.join(__dirname, "serviceBlueprint", "dam", "templates", `${variant}.hwpx`);
   const zip = await JSZip.loadAsync(fs.readFileSync(templatePath));
   const sectionNames = Object.keys(zip.files).filter((n) => /^Contents\/section\d+\.xml$/i.test(n));
@@ -5884,6 +6029,8 @@ async function buildDamDirective({ variant, 용역명, 발주기관명, 과업�
 
   for (const name of sectionNames) {
     let xml = await zip.file(name).async("string");
+    xml = applyParagraphEdits(xml, 문단수정);
+    xml = applyGenericExtraClauses(xml, 추가요구사항);
     xml = xml.replace(/\{\{([^}]+)\}\}/g, (m, token) => {
       const value = valueByToken[token.trim()];
       return value != null ? escapeXml(value) : m;
@@ -5916,9 +6063,11 @@ exports.generateDamDocuments = onCall({ memory: "512MiB", timeoutSeconds: 60 }, 
 
   const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
 
+  const 추가요구사항 = sanitizeExtraClauses(data.추가요구사항);
+  const 문단수정 = sanitizeParagraphEdits(data.문단수정);
   const [xlsxBuf, hwpxBuf] = await Promise.all([
     buildDamExcel({ 용역명, 발주기관명, 과업대상지, 과업기간표시, input, criteriaRows, wageByGrade, criteriaResult, labor, statement, ratiosByItem }),
-    buildDamDirective({ variant: input.variant, 용역명, 발주기관명, 과업대상지, 과업기간표시, input }),
+    buildDamDirective({ 추가요구사항, 문단수정, variant: input.variant, 용역명, 발주기관명, 과업대상지, 과업기간표시, input }),
   ]);
 
   return {
@@ -5949,7 +6098,9 @@ exports.previewDamDirective = onCall({ memory: "256MiB", timeoutSeconds: 30 }, a
   const input = assertDamInput(data);
   const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
 
-  const hwpxBuf = await buildDamDirective({ variant: input.variant, 용역명, 발주기관명, 과업대상지, 과업기간표시, input });
+  const 추가요구사항 = sanitizeExtraClauses(data.추가요구사항);
+  const 문단수정 = sanitizeParagraphEdits(data.문단수정);
+  const hwpxBuf = await buildDamDirective({ 추가요구사항, 문단수정, variant: input.variant, 용역명, 발주기관명, 과업대상지, 과업기간표시, input });
   return { previewText: await extractReadableText(hwpxBuf) };
 });
 
@@ -6217,7 +6368,7 @@ async function buildSimpleSewageExcel({
   return Buffer.from(await wb.xlsx.writeBuffer());
 }
 
-async function buildSimpleSewageDirective({ variant, 용역명, 발주기관명, 과업대상지, 시설용량표시, 과업기간표시, input }) {
+async function buildSimpleSewageDirective({ variant, 용역명, 발주기관명, 과업대상지, 시설용량표시, 과업기간표시, input, 추가요구사항, 문단수정 }) {
   const templatePath = path.join(__dirname, "serviceBlueprint", "simpleSewage", "templates", `${variant}.hwpx`);
   const zip = await JSZip.loadAsync(fs.readFileSync(templatePath));
   const sectionNames = Object.keys(zip.files).filter((n) => /^Contents\/section\d+\.xml$/i.test(n));
@@ -6237,6 +6388,8 @@ async function buildSimpleSewageDirective({ variant, 용역명, 발주기관명,
 
   for (const name of sectionNames) {
     let xml = await zip.file(name).async("string");
+    xml = applyParagraphEdits(xml, 문단수정);
+    xml = applyGenericExtraClauses(xml, 추가요구사항);
     xml = xml.replace(/\{\{([^}]+)\}\}/g, (m, token) => {
       const value = valueByToken[token.trim()];
       return value != null ? escapeXml(value) : m;
@@ -6270,9 +6423,11 @@ exports.generateSimpleSewageDocuments = onCall({ memory: "512MiB", timeoutSecond
   const 시설용량표시 = simpleSewageCalc.formatCapacity(input.시설용량);
   const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
 
+  const 추가요구사항 = sanitizeExtraClauses(data.추가요구사항);
+  const 문단수정 = sanitizeParagraphEdits(data.문단수정);
   const [xlsxBuf, hwpxBuf] = await Promise.all([
     buildSimpleSewageExcel({ 용역명, 발주기관명, 과업대상지, 시설용량표시, 과업기간표시, input, criteriaRows, wageByGrade, criteriaResult, labor, statement, ratiosByItem }),
-    buildSimpleSewageDirective({ variant: input.variant, 용역명, 발주기관명, 과업대상지, 시설용량표시, 과업기간표시, input }),
+    buildSimpleSewageDirective({ 추가요구사항, 문단수정, variant: input.variant, 용역명, 발주기관명, 과업대상지, 시설용량표시, 과업기간표시, input }),
   ]);
 
   return {
@@ -6304,7 +6459,9 @@ exports.previewSimpleSewageDirective = onCall({ memory: "256MiB", timeoutSeconds
   const 시설용량표시 = simpleSewageCalc.formatCapacity(input.시설용량);
   const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
 
-  const hwpxBuf = await buildSimpleSewageDirective({
+  const 추가요구사항 = sanitizeExtraClauses(data.추가요구사항);
+  const 문단수정 = sanitizeParagraphEdits(data.문단수정);
+  const hwpxBuf = await buildSimpleSewageDirective({ 추가요구사항, 문단수정, 
     variant: input.variant, 용역명, 발주기관명, 과업대상지, 시설용량표시, 과업기간표시, input,
   });
   return { previewText: await extractReadableText(hwpxBuf) };
@@ -6593,7 +6750,7 @@ async function buildLeakDetectionExcel({
   return Buffer.from(await wb.xlsx.writeBuffer());
 }
 
-async function buildLeakDetectionDirective({ 용역명, 발주기관명, 과업대상지, 과업기간표시, input }) {
+async function buildLeakDetectionDirective({ 용역명, 발주기관명, 과업대상지, 과업기간표시, input, 추가요구사항, 문단수정 }) {
   const templatePath = path.join(__dirname, "serviceBlueprint", "leakDetection", "templates", "directive.hwpx");
   const zip = await JSZip.loadAsync(fs.readFileSync(templatePath));
   const sectionNames = Object.keys(zip.files).filter((n) => /^Contents\/section\d+\.xml$/i.test(n));
@@ -6610,6 +6767,8 @@ async function buildLeakDetectionDirective({ 용역명, 발주기관명, 과업�
 
   for (const name of sectionNames) {
     let xml = await zip.file(name).async("string");
+    xml = applyParagraphEdits(xml, 문단수정);
+    xml = applyGenericExtraClauses(xml, 추가요구사항);
     xml = xml.replace(/\{\{([^}]+)\}\}/g, (m, token) => {
       const value = valueByToken[token.trim()];
       return value != null ? escapeXml(value) : m;
@@ -6642,9 +6801,11 @@ exports.generateLeakDetectionDocuments = onCall({ memory: "512MiB", timeoutSecon
 
   const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
 
+  const 추가요구사항 = sanitizeExtraClauses(data.추가요구사항);
+  const 문단수정 = sanitizeParagraphEdits(data.문단수정);
   const [xlsxBuf, hwpxBuf] = await Promise.all([
     buildLeakDetectionExcel({ 용역명, 발주기관명, 과업대상지, 과업기간표시, input, criteriaRows, wageByGrade, criteriaResult, labor, statement, ratiosByItem }),
-    buildLeakDetectionDirective({ 용역명, 발주기관명, 과업대상지, 과업기간표시, input }),
+    buildLeakDetectionDirective({ 추가요구사항, 문단수정, 용역명, 발주기관명, 과업대상지, 과업기간표시, input }),
   ]);
 
   return {
@@ -6675,7 +6836,9 @@ exports.previewLeakDetectionDirective = onCall({ memory: "256MiB", timeoutSecond
   const input = assertLeakDetectionInput(data);
   const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
 
-  const hwpxBuf = await buildLeakDetectionDirective({ 용역명, 발주기관명, 과업대상지, 과업기간표시, input });
+  const 추가요구사항 = sanitizeExtraClauses(data.추가요구사항);
+  const 문단수정 = sanitizeParagraphEdits(data.문단수정);
+  const hwpxBuf = await buildLeakDetectionDirective({ 추가요구사항, 문단수정, 용역명, 발주기관명, 과업대상지, 과업기간표시, input });
   return { previewText: await extractReadableText(hwpxBuf) };
 });
 
@@ -6943,7 +7106,7 @@ async function buildValveInspectionExcel({
   return Buffer.from(await wb.xlsx.writeBuffer());
 }
 
-async function buildValveInspectionDirective({ 용역명, 발주기관명, 과업대상지, 과업기간표시, input }) {
+async function buildValveInspectionDirective({ 용역명, 발주기관명, 과업대상지, 과업기간표시, input, 추가요구사항, 문단수정 }) {
   const templatePath = path.join(__dirname, "serviceBlueprint", "valveInspection", "templates", "directive.hwpx");
   const zip = await JSZip.loadAsync(fs.readFileSync(templatePath));
   const sectionNames = Object.keys(zip.files).filter((n) => /^Contents\/section\d+\.xml$/i.test(n));
@@ -6960,6 +7123,8 @@ async function buildValveInspectionDirective({ 용역명, 발주기관명, 과�
 
   for (const name of sectionNames) {
     let xml = await zip.file(name).async("string");
+    xml = applyParagraphEdits(xml, 문단수정);
+    xml = applyGenericExtraClauses(xml, 추가요구사항);
     xml = xml.replace(/\{\{([^}]+)\}\}/g, (m, token) => {
       const value = valueByToken[token.trim()];
       return value != null ? escapeXml(value) : m;
@@ -6992,9 +7157,11 @@ exports.generateValveInspectionDocuments = onCall({ memory: "512MiB", timeoutSec
 
   const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
 
+  const 추가요구사항 = sanitizeExtraClauses(data.추가요구사항);
+  const 문단수정 = sanitizeParagraphEdits(data.문단수정);
   const [xlsxBuf, hwpxBuf] = await Promise.all([
     buildValveInspectionExcel({ 용역명, 발주기관명, 과업대상지, 과업기간표시, input, criteriaRows, wageByGrade, criteriaResult, labor, statement, ratiosByItem }),
-    buildValveInspectionDirective({ 용역명, 발주기관명, 과업대상지, 과업기간표시, input }),
+    buildValveInspectionDirective({ 추가요구사항, 문단수정, 용역명, 발주기관명, 과업대상지, 과업기간표시, input }),
   ]);
 
   return {
@@ -7025,7 +7192,9 @@ exports.previewValveInspectionDirective = onCall({ memory: "256MiB", timeoutSeco
   const input = assertValveInspectionInput(data);
   const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
 
-  const hwpxBuf = await buildValveInspectionDirective({ 용역명, 발주기관명, 과업대상지, 과업기간표시, input });
+  const 추가요구사항 = sanitizeExtraClauses(data.추가요구사항);
+  const 문단수정 = sanitizeParagraphEdits(data.문단수정);
+  const hwpxBuf = await buildValveInspectionDirective({ 추가요구사항, 문단수정, 용역명, 발주기관명, 과업대상지, 과업기간표시, input });
   return { previewText: await extractReadableText(hwpxBuf) };
 });
 
@@ -7297,7 +7466,7 @@ async function buildNetworkMappingExcel({
   return Buffer.from(await wb.xlsx.writeBuffer());
 }
 
-async function buildNetworkMappingDirective({ 용역명, 발주기관명, 과업대상지, 과업기간표시, input }) {
+async function buildNetworkMappingDirective({ 용역명, 발주기관명, 과업대상지, 과업기간표시, input, 추가요구사항, 문단수정 }) {
   const templatePath = path.join(__dirname, "serviceBlueprint", "networkMapping", "templates", "directive.hwpx");
   const zip = await JSZip.loadAsync(fs.readFileSync(templatePath));
   const sectionNames = Object.keys(zip.files).filter((n) => /^Contents\/section\d+\.xml$/i.test(n));
@@ -7315,6 +7484,8 @@ async function buildNetworkMappingDirective({ 용역명, 발주기관명, 과업
 
   for (const name of sectionNames) {
     let xml = await zip.file(name).async("string");
+    xml = applyParagraphEdits(xml, 문단수정);
+    xml = applyGenericExtraClauses(xml, 추가요구사항);
     xml = xml.replace(/\{\{([^}]+)\}\}/g, (m, token) => {
       const value = valueByToken[token.trim()];
       return value != null ? escapeXml(value) : m;
@@ -7347,9 +7518,11 @@ exports.generateNetworkMappingDocuments = onCall({ memory: "512MiB", timeoutSeco
 
   const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
 
+  const 추가요구사항 = sanitizeExtraClauses(data.추가요구사항);
+  const 문단수정 = sanitizeParagraphEdits(data.문단수정);
   const [xlsxBuf, hwpxBuf] = await Promise.all([
     buildNetworkMappingExcel({ 용역명, 발주기관명, 과업대상지, 과업기간표시, input, criteriaRows, wageByGrade, criteriaResult, labor, statement, ratiosByItem }),
-    buildNetworkMappingDirective({ 용역명, 발주기관명, 과업대상지, 과업기간표시, input }),
+    buildNetworkMappingDirective({ 추가요구사항, 문단수정, 용역명, 발주기관명, 과업대상지, 과업기간표시, input }),
   ]);
 
   return {
@@ -7380,7 +7553,9 @@ exports.previewNetworkMappingDirective = onCall({ memory: "256MiB", timeoutSecon
   const input = assertNetworkMappingInput(data);
   const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
 
-  const hwpxBuf = await buildNetworkMappingDirective({ 용역명, 발주기관명, 과업대상지, 과업기간표시, input });
+  const 추가요구사항 = sanitizeExtraClauses(data.추가요구사항);
+  const 문단수정 = sanitizeParagraphEdits(data.문단수정);
+  const hwpxBuf = await buildNetworkMappingDirective({ 추가요구사항, 문단수정, 용역명, 발주기관명, 과업대상지, 과업기간표시, input });
   return { previewText: await extractReadableText(hwpxBuf) };
 });
 
@@ -7670,7 +7845,7 @@ async function buildBlockSystemPlanningExcel({
   return Buffer.from(await wb.xlsx.writeBuffer());
 }
 
-async function buildBlockSystemPlanningDirective({ 용역명, 발주기관명, 과업대상지, 과업기간표시, input }) {
+async function buildBlockSystemPlanningDirective({ 용역명, 발주기관명, 과업대상지, 과업기간표시, input, 추가요구사항, 문단수정 }) {
   const templatePath = path.join(__dirname, "serviceBlueprint", "blockSystemPlanning", "templates", "directive.hwpx");
   const zip = await JSZip.loadAsync(fs.readFileSync(templatePath));
   const sectionNames = Object.keys(zip.files).filter((n) => /^Contents\/section\d+\.xml$/i.test(n));
@@ -7687,6 +7862,8 @@ async function buildBlockSystemPlanningDirective({ 용역명, 발주기관명, �
 
   for (const name of sectionNames) {
     let xml = await zip.file(name).async("string");
+    xml = applyParagraphEdits(xml, 문단수정);
+    xml = applyGenericExtraClauses(xml, 추가요구사항);
     xml = xml.replace(/\{\{([^}]+)\}\}/g, (m, token) => {
       const value = valueByToken[token.trim()];
       return value != null ? escapeXml(value) : m;
@@ -7719,9 +7896,11 @@ exports.generateBlockSystemPlanningDocuments = onCall({ memory: "512MiB", timeou
 
   const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
 
+  const 추가요구사항 = sanitizeExtraClauses(data.추가요구사항);
+  const 문단수정 = sanitizeParagraphEdits(data.문단수정);
   const [xlsxBuf, hwpxBuf] = await Promise.all([
     buildBlockSystemPlanningExcel({ 용역명, 발주기관명, 과업대상지, 과업기간표시, input, criteriaRows, wageByGrade, criteriaResult, labor, statement, ratiosByItem }),
-    buildBlockSystemPlanningDirective({ 용역명, 발주기관명, 과업대상지, 과업기간표시, input }),
+    buildBlockSystemPlanningDirective({ 추가요구사항, 문단수정, 용역명, 발주기관명, 과업대상지, 과업기간표시, input }),
   ]);
 
   return {
@@ -7752,7 +7931,9 @@ exports.previewBlockSystemPlanningDirective = onCall({ memory: "256MiB", timeout
   const input = assertBlockSystemPlanningInput(data);
   const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
 
-  const hwpxBuf = await buildBlockSystemPlanningDirective({ 용역명, 발주기관명, 과업대상지, 과업기간표시, input });
+  const 추가요구사항 = sanitizeExtraClauses(data.추가요구사항);
+  const 문단수정 = sanitizeParagraphEdits(data.문단수정);
+  const hwpxBuf = await buildBlockSystemPlanningDirective({ 추가요구사항, 문단수정, 용역명, 발주기관명, 과업대상지, 과업기간표시, input });
   return { previewText: await extractReadableText(hwpxBuf) };
 });
 
@@ -8062,7 +8243,7 @@ async function buildTreatmentFacilityExcel({
   return Buffer.from(await wb.xlsx.writeBuffer());
 }
 
-async function buildTreatmentFacilityDirective({ variant, 용역명, 발주기관명, 과업대상지, 시설용량표시, 과업기간표시, input }) {
+async function buildTreatmentFacilityDirective({ variant, 용역명, 발주기관명, 과업대상지, 시설용량표시, 과업기간표시, input, 추가요구사항, 문단수정 }) {
   const templatePath = path.join(__dirname, "serviceBlueprint", "treatmentFacility", "templates", `${variant}.hwpx`);
   const zip = await JSZip.loadAsync(fs.readFileSync(templatePath));
   const sectionNames = Object.keys(zip.files).filter((n) => /^Contents\/section\d+\.xml$/i.test(n));
@@ -8084,6 +8265,8 @@ async function buildTreatmentFacilityDirective({ variant, 용역명, 발주기�
 
   for (const name of sectionNames) {
     let xml = await zip.file(name).async("string");
+    xml = applyParagraphEdits(xml, 문단수정);
+    xml = applyGenericExtraClauses(xml, 추가요구사항);
     xml = xml.replace(/\{\{([^}]+)\}\}/g, (m, token) => {
       const value = valueByToken[token.trim()];
       return value != null ? escapeXml(value) : m;
@@ -8117,9 +8300,11 @@ exports.generateTreatmentFacilityDocuments = onCall({ memory: "512MiB", timeoutS
   const 시설용량표시 = treatmentFacilityCalc.formatCapacity(input.총시설용량);
   const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
 
+  const 추가요구사항 = sanitizeExtraClauses(data.추가요구사항);
+  const 문단수정 = sanitizeParagraphEdits(data.문단수정);
   const [xlsxBuf, hwpxBuf] = await Promise.all([
     buildTreatmentFacilityExcel({ 용역명, 발주기관명, 과업대상지, 시설용량표시, 과업기간표시, input, criteriaRows, wageByGrade, criteriaResult, labor, statement, ratiosByItem }),
-    buildTreatmentFacilityDirective({ variant: input.variant, 용역명, 발주기관명, 과업대상지, 시설용량표시, 과업기간표시, input }),
+    buildTreatmentFacilityDirective({ 추가요구사항, 문단수정, variant: input.variant, 용역명, 발주기관명, 과업대상지, 시설용량표시, 과업기간표시, input }),
   ]);
 
   return {
@@ -8151,7 +8336,9 @@ exports.previewTreatmentFacilityDirective = onCall({ memory: "256MiB", timeoutSe
   const 시설용량표시 = treatmentFacilityCalc.formatCapacity(input.총시설용량);
   const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
 
-  const hwpxBuf = await buildTreatmentFacilityDirective({
+  const 추가요구사항 = sanitizeExtraClauses(data.추가요구사항);
+  const 문단수정 = sanitizeParagraphEdits(data.문단수정);
+  const hwpxBuf = await buildTreatmentFacilityDirective({ 추가요구사항, 문단수정, 
     variant: input.variant, 용역명, 발주기관명, 과업대상지, 시설용량표시, 과업기간표시, input,
   });
   return { previewText: await extractReadableText(hwpxBuf) };
@@ -8463,7 +8650,7 @@ async function buildSewerPipeExcel({
   return Buffer.from(await wb.xlsx.writeBuffer());
 }
 
-async function buildSewerPipeDirective({ variant, 용역명, 발주기관명, 과업대상지, 관로연장표시, 과업기간표시, input }) {
+async function buildSewerPipeDirective({ variant, 용역명, 발주기관명, 과업대상지, 관로연장표시, 과업기간표시, input, 추가요구사항, 문단수정 }) {
   const templatePath = path.join(__dirname, "serviceBlueprint", "sewerPipe", "templates", `${variant}.hwpx`);
   const zip = await JSZip.loadAsync(fs.readFileSync(templatePath));
   const sectionNames = Object.keys(zip.files).filter((n) => /^Contents\/section\d+\.xml$/i.test(n));
@@ -8483,6 +8670,8 @@ async function buildSewerPipeDirective({ variant, 용역명, 발주기관명, �
 
   for (const name of sectionNames) {
     let xml = await zip.file(name).async("string");
+    xml = applyParagraphEdits(xml, 문단수정);
+    xml = applyGenericExtraClauses(xml, 추가요구사항);
     xml = xml.replace(/\{\{([^}]+)\}\}/g, (m, token) => {
       const value = valueByToken[token.trim()];
       return value != null ? escapeXml(value) : m;
@@ -8516,9 +8705,11 @@ exports.generateSewerPipeDocuments = onCall({ memory: "512MiB", timeoutSeconds: 
   const 관로연장표시 = sewerPipeCalc.formatLength(input.관로연장);
   const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
 
+  const 추가요구사항 = sanitizeExtraClauses(data.추가요구사항);
+  const 문단수정 = sanitizeParagraphEdits(data.문단수정);
   const [xlsxBuf, hwpxBuf] = await Promise.all([
     buildSewerPipeExcel({ 용역명, 발주기관명, 과업대상지, 관로연장표시, 과업기간표시, input, criteriaRows, wageByGrade, criteriaResult, labor, statement, ratiosByItem }),
-    buildSewerPipeDirective({ variant: input.variant, 용역명, 발주기관명, 과업대상지, 관로연장표시, 과업기간표시, input }),
+    buildSewerPipeDirective({ 추가요구사항, 문단수정, variant: input.variant, 용역명, 발주기관명, 과업대상지, 관로연장표시, 과업기간표시, input }),
   ]);
 
   return {
@@ -8550,7 +8741,9 @@ exports.previewSewerPipeDirective = onCall({ memory: "256MiB", timeoutSeconds: 3
   const 관로연장표시 = sewerPipeCalc.formatLength(input.관로연장);
   const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
 
-  const hwpxBuf = await buildSewerPipeDirective({
+  const 추가요구사항 = sanitizeExtraClauses(data.추가요구사항);
+  const 문단수정 = sanitizeParagraphEdits(data.문단수정);
+  const hwpxBuf = await buildSewerPipeDirective({ 추가요구사항, 문단수정, 
     variant: input.variant, 용역명, 발주기관명, 과업대상지, 관로연장표시, 과업기간표시, input,
   });
   return { previewText: await extractReadableText(hwpxBuf) };

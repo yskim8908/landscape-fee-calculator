@@ -2703,7 +2703,6 @@
                     세척연장: a.세척연장, 관경: a.관경, 적용공법: a.적용공법,
                 }),
                 fileSuffix: "상수도관망세척",
-                supportsExtraRequirements: false, // 과업지시서 추가조항 삽입(anchor) 기능은 이 바구니엔 아직 없음
             },
             post_eia: {
                 label: "사후환경영향조사",
@@ -2724,7 +2723,6 @@
                     조사기간: a.조사기간, 조사횟수: a.조사횟수, 등급: a.등급,
                 }),
                 fileSuffix: "사후환경영향조사",
-                supportsExtraRequirements: false, // 과업지시서 추가조항 삽입 기능은 이 바구니엔 아직 없음
             },
             design_safety_review: {
                 label: "설계의 안전성 검토",
@@ -2739,7 +2737,6 @@
                     분야: a.분야, 공사비: a.공사비, 시설물유형ID: a.시설물유형ID, 교육협의횟수: a.교육협의횟수,
                 }),
                 fileSuffix: "설계의안전성검토",
-                supportsExtraRequirements: false, // 과업지시서 추가조항 삽입 기능은 이 바구니엔 아직 없음
             },
             waterworks: {
                 label: "상수도(타당성조사·기본설계·실시설계·기본및실시설계)",
@@ -2764,7 +2761,6 @@
                     공사성격: a.공사성격, 지역특성: a.지역특성, 관경: a.관경, 수종: a.수종, 공사종류: a.공사종류,
                 }),
                 fileSuffix: "상수도",
-                supportsExtraRequirements: false, // 과업지시서 추가조항 삽입(anchor) 기능은 이 바구니엔 아직 없음
             },
             simpleSewage: {
                 label: "간이공공하수처리시설(기본설계·실시설계·기본및실시설계)",
@@ -2787,7 +2783,6 @@
                     공사성격: a.공사성격, 시설위치특성: a.시설위치특성, 처리특성: a.처리특성,
                 }),
                 fileSuffix: "간이공공하수처리시설",
-                supportsExtraRequirements: false,
             },
             treatmentFacility: {
                 label: "하수처리시설 설계(기본설계·실시설계·기본및실시설계)",
@@ -2814,7 +2809,6 @@
                     운영특성: a.운영특성, 처리특성: a.처리특성, 통합발주처리시설수: a.통합발주처리시설수 || 1,
                 }),
                 fileSuffix: "하수처리시설",
-                supportsExtraRequirements: false,
             },
             sewerPipe: {
                 label: "하수관로 설계(기본설계·실시설계·기본및실시설계)",
@@ -2841,7 +2835,6 @@
                     관직경: a.관직경, 배제방식: a.배제방식, 지역특성: a.지역특성,
                 }),
                 fileSuffix: "하수관로",
-                supportsExtraRequirements: false,
             },
             leakDetection: {
                 label: "상수도관망 누수탐사",
@@ -2868,7 +2861,6 @@
                     누수확인조사건수: a.누수확인조사건수 || 0, 누수복구입회건수: a.누수복구입회건수 || 0, 누수민원대응건수: a.누수민원대응건수 || 0,
                 }),
                 fileSuffix: "누수탐사",
-                supportsExtraRequirements: false,
             },
             valveInspection: {
                 label: "상수도관망시설 점검·정비",
@@ -2905,7 +2897,6 @@
                     분해공기밸브개소수: a.분해공기밸브개소수 || 0,
                 }),
                 fileSuffix: "점검정비",
-                supportsExtraRequirements: false,
             },
             networkMapping: {
                 label: "상수도관망도 작성",
@@ -2926,7 +2917,6 @@
                     관망도작성연장: a.관망도작성연장 || 0, 전산화관망도보유: !!a.전산화관망도보유,
                 }),
                 fileSuffix: "관망도작성",
-                supportsExtraRequirements: false,
             },
             blockSystemPlanning: {
                 label: "블록시스템 구축 기본계획",
@@ -2953,7 +2943,6 @@
                     급수패턴측정개소수: a.급수패턴측정개소수 || 0, 급수전개소수: a.급수전개소수 || 0,
                 }),
                 fileSuffix: "블록시스템구축기본계획",
-                supportsExtraRequirements: false,
             },
             road: {
                 label: "도로(타당성조사·기본설계·실시설계·타당성조사및기본설계·기본설계및실시설계)",
@@ -2968,7 +2957,6 @@
                     ...buildRoadEngineInput(a),
                 }),
                 fileSuffix: "도로",
-                supportsExtraRequirements: false, // 과업지시서 추가조항 삽입(anchor) 기능은 이 바구니엔 아직 없음
             },
             railway: {
                 label: "철도(노반)(타당성조사·타당성조사및기본계획·기본설계·실시설계·기본설계및실시설계)",
@@ -2983,7 +2971,6 @@
                     ...buildRailwayEngineInput(a),
                 }),
                 fileSuffix: "철도노반",
-                supportsExtraRequirements: false, // 과업지시서 추가조항 삽입(anchor) 기능은 이 바구니엔 아직 없음
             },
             railwayTrack: {
                 label: "철도궤도(기본설계·실시설계·기본및실시설계)",
@@ -2998,7 +2985,6 @@
                     ...buildRailwayTrackEngineInput(a),
                 }),
                 fileSuffix: "철도궤도",
-                supportsExtraRequirements: false, // 과업지시서 추가조항 삽입(anchor) 기능은 이 바구니엔 아직 없음
             },
             port: {
                 label: "항만(타당성조사·기본계획·기본설계·실시설계·기본및실시설계)",
@@ -3013,7 +2999,6 @@
                     ...buildPortEngineInput(a),
                 }),
                 fileSuffix: "항만",
-                supportsExtraRequirements: false, // 과업지시서 추가조항 삽입(anchor) 기능은 이 바구니엔 아직 없음
             },
             river: {
                 label: "하천(하천개수실시설계·생태하천실시설계)",
@@ -3028,7 +3013,6 @@
                     ...buildRiverEngineInput(a),
                 }),
                 fileSuffix: "하천",
-                supportsExtraRequirements: false, // 과업지시서 추가조항 삽입(anchor) 기능은 이 바구니엔 아직 없음
             },
             dam: {
                 label: "댐(타당성조사·기본계획·기본설계·실시설계)",
@@ -3043,7 +3027,6 @@
                     ...buildDamEngineInput(a),
                 }),
                 fileSuffix: "댐",
-                supportsExtraRequirements: false, // 과업지시서 추가조항 삽입(anchor) 기능은 이 바구니엔 아직 없음
             },
             landscape: {
                 label: "조경설계(기본설계·실시설계·기본및실시설계·BF예비인증)",
@@ -3062,7 +3045,6 @@
                         : { 단계: a.단계, 면적: a.면적, 성격: a.성격, 난이도: a.난이도 }),
                 }),
                 fileSuffix: "조경설계",
-                supportsExtraRequirements: false, // 과업지시서 추가조항 삽입(anchor) 기능은 이 바구니엔 아직 없음
             },
         };
 
@@ -3947,9 +3929,10 @@
         async function submitExtraRequirement(text) {
             showComposer(false);
             const thinking = appendBubble('system', '요청하신 내용을 확인해볼게요...');
+            const svc = SERVICES[currentService];
             try {
                 const { data } = await interpretDirectiveRequest({
-                    사용자요청: text, 서비스타입: currentService, 기존항목: extraRequirementItems,
+                    사용자요청: text, 서비스타입: currentService, 서비스명: svc.label, 기존항목: extraRequirementItems,
                 });
                 const action = (data.result || {}).action;
 
@@ -3968,7 +3951,10 @@
                 }
                 if (action === 'edit_paragraph') {
                     thinking.textContent = '수정할 부분을 찾고 있어요...';
-                    const { data: editData } = await draftParagraphEdit({ 사용자요청: text, 서비스타입: currentService });
+                    const { data: editData } = await draftParagraphEdit(Object.assign(
+                        { 사용자요청: text, 서비스타입: currentService, 서비스명: svc.label },
+                        svc.buildGenInput(answers),
+                    ));
                     if (!editData.found) {
                         thinking.textContent = '어느 부분을 수정하고 싶으신지 콕 집어 다시 말씀해주실래요? (원문 일부를 그대로 인용해주시면 더 정확해요)';
                         askExtraRequirements(true);
@@ -4025,7 +4011,7 @@
                 thinking.textContent = '요청하신 내용을 과업지시서 조항으로 정리하고 있어요...';
                 const 기존항목 = lastTechnicalRows.map((r) => r.세부항목 || r.업무구분).filter(Boolean).concat(extraRequirementItems);
                 const { data: clauseData } = await draftAdditionalDirectiveClauses({
-                    서비스타입: currentService, 기존항목, 사용자요청: text,
+                    서비스타입: currentService, 서비스명: svc.label, 기존항목, 사용자요청: text,
                 });
                 const items = clauseData.items || [];
                 thinking.remove();
