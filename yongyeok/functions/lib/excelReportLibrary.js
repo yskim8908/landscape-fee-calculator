@@ -109,10 +109,13 @@ function buildCoverPageSheet(ws, { 연도, 용역명, 발주기관명 }) {
 }
 
 // ---- 2) 갑지 — 결재 바 + 용역개요 + 금액표 ----
+// 사용자가 챙겨온 실제 지자체 갑지 견본(견본.xlsx, 2026-12-24)의 xl/worksheets/sheet1.xml을
+// 직접 열어서 열 너비·행 높이·병합 범위·셀 값을 그대로 읽어 옮긴 것이다(이미지만 보고 눈대중
+// 으로 짐작했던 이전 버전과 달리, 원본 파일 구조를 그대로 복제) — 결재 바는 3줄이 아니라
+// 68pt짜리 "한 줄"이고, 라벨 글자 사이 줄바꿈으로 세로로 쌓는 표현도 원본 방식 그대로다.
 function buildSummarySheet(ws, {
   용역명,
   작성연월,
-  결재란 = ["담당자", "검토자", "승인자"],
   사업위치,
   사업개요 = [],
   사업기간,
@@ -121,73 +124,109 @@ function buildSummarySheet(ws, {
   부가가치세,
   발주기관명,
 }) {
-  const COLSPAN = 12;
-  for (let i = 1; i <= COLSPAN; i++) ws.getColumn(i).width = 8;
+  const COLSPAN = 20;
+  for (let i = 1; i <= COLSPAN; i++) ws.getColumn(i).width = 6.25;
 
-  const dateSpan = 3;
-  const signSpan = Math.floor((COLSPAN - dateSpan) / 결재란.length);
-  결재란.forEach((label, i) => {
-    const startCol = 1 + i * signSpan;
-    ws.mergeCells(1, startCol, 1, startCol + signSpan - 1);
-    const head = ws.getCell(1, startCol);
+  // "팀"/"부"는 2글자라 3~5글자인 다른 라벨과 세로 길이를 맞추려 중간에 빈 줄 2개를 끼워
+  // 넣은 것도 원본 그대로다 — 임의로 보기 좋게 다듬은 게 아니라 견본 파일의 실제 표현.
+  const ROLES = [
+    { label: "설\n계\n자", labelCol: 1 },
+    { label: "심\n사\n자", labelCol: 5 },
+    { label: "팀\n\n\n장", labelCol: 9 },
+    { label: "부\n\n\n장", labelCol: 13 },
+  ];
+  ROLES.forEach(({ label, labelCol }) => {
+    const head = ws.getCell(1, labelCol);
     head.value = label;
     applyStyle(head, STYLE.header);
-    ws.mergeCells(2, startCol, 3, startCol + signSpan - 1);
-    applyStyle(ws.getCell(2, startCol), STYLE.center);
+    head.alignment = { horizontal: "center", vertical: "middle", wrapText: true };
+    ws.mergeCells(1, labelCol + 1, 1, labelCol + 3);
+    applyStyle(ws.getCell(1, labelCol + 1), STYLE.center);
   });
-  ws.mergeCells(1, COLSPAN - dateSpan + 1, 3, COLSPAN);
-  const dateCell = ws.getCell(1, COLSPAN - dateSpan + 1);
-  dateCell.value = 작성연월;
-  applyStyle(dateCell, STYLE.center);
-  ws.getRow(2).height = 18;
-  ws.getRow(3).height = 18;
+  const dateLabelCell = ws.getCell(1, 17);
+  dateLabelCell.value = "설\n계\n년\n월\n일";
+  applyStyle(dateLabelCell, STYLE.header);
+  dateLabelCell.alignment = { horizontal: "center", vertical: "middle", wrapText: true };
+  ws.mergeCells(1, 18, 1, COLSPAN);
+  const dateValueCell = ws.getCell(1, 18);
+  dateValueCell.value = `{${작성연월}}`;
+  applyStyle(dateValueCell, STYLE.center);
+  ws.getRow(1).height = 68;
+  applyFrameBorder(ws, { top: 1, left: 1, bottom: 1, right: COLSPAN }, FRAME_BORDER);
+
+  [2, 3, 4].forEach((r) => (ws.getRow(r).height = 20.1));
 
   ws.mergeCells(5, 1, 5, COLSPAN);
   const titleCell = ws.getCell(5, 1);
   titleCell.value = 용역명;
   applyStyle(titleCell, STYLE.title);
   titleCell.font = { ...FONT_TITLE, size: 15 };
-  ws.getRow(5).height = 24;
+  ws.getRow(5).height = 22.5;
+  ws.mergeCells(6, 1, 6, COLSPAN);
+  ws.getRow(6).height = 23.5;
 
-  let r = 7;
-  const infoRow = (label, value) => {
-    ws.mergeCells(r, 1, r, 2);
-    const l = ws.getCell(r, 1);
-    l.value = label;
-    applyStyle(l, STYLE.header);
-    ws.mergeCells(r, 3, r, COLSPAN);
-    const v = ws.getCell(r, 3);
-    v.value = value;
-    applyStyle(v, STYLE.label);
-    r += 1;
+  // 본문은 5번째 칸(E열)부터 — 견본처럼 좌측에 여백을 둔다. 체크박스(□/○/-)와 본문 글자를
+  // 서로 다른 칸에 둬서, 본문 글자가 옆 빈 칸으로 자연스럽게 흘러넘치게 한다(원본과 동일—
+  // 칸을 억지로 병합하지 않는다).
+  const BODY_COL = 5;
+  const boxRow = (checkbox, text, r) => {
+    const box = ws.getCell(r, BODY_COL);
+    box.value = checkbox;
+    applyStyle(box, STYLE.center);
+    const body = ws.getCell(r, BODY_COL + 1);
+    body.value = text;
+    applyStyle(body, STYLE.label);
+    ws.getRow(r).height = 20.1;
   };
-  infoRow("사업위치", 사업위치);
-  사업개요.forEach((line, i) => infoRow(`사업개요 ${i + 1}`, line));
-  infoRow("사업기간", 사업기간);
+  const blankRow = (r) => (ws.getRow(r).height = 20.1);
 
-  r += 1;
-  const amountRow = (label, value, isTotal) => {
-    ws.mergeCells(r, 1, r, COLSPAN - 4);
-    const l = ws.getCell(r, 1);
-    l.value = label;
-    applyStyle(l, isTotal ? STYLE.totalLabel : STYLE.label);
-    ws.mergeCells(r, COLSPAN - 3, r, COLSPAN);
-    const v = ws.getCell(r, COLSPAN - 3);
-    v.value = value;
-    applyStyle(v, isTotal ? STYLE.totalNumber : STYLE.number);
-    v.numFmt = NUMFMT.amount;
-    r += 1;
+  boxRow("□", `사업위치 : ${사업위치}`, 7);
+  blankRow(8);
+  boxRow("□", "사업개요", 9);
+  // 각 품셈이 넘기는 사업개요는 이미 "라벨 : 값" 형태로 합쳐진 문자열이라(바구니 20여 개가
+  // 전부 이 형태로 호출 중), 원본 견본처럼 "개요1 / : / 값" 세 칸으로 다시 쪼개지는 않고
+  // 한 칸에 그대로 보여준다 — 20개 바구니 호출부를 전부 바꾸는 건 범위 밖(2026-12-24).
+  사업개요.slice(0, 3).forEach((line, i) => {
+    const cell = ws.getCell(10 + i, BODY_COL + 1);
+    cell.value = `   ${line}`;
+    applyStyle(cell, STYLE.label);
+    ws.getRow(10 + i).height = 20.1;
+  });
+  blankRow(13);
+  boxRow("□", `사업기간 : ${사업기간}`, 14);
+  blankRow(15);
+
+  const amountRow = (checkbox, label, value, r, isTotal) => {
+    const style = isTotal ? STYLE.totalLabel : STYLE.label;
+    const box = ws.getCell(r, BODY_COL);
+    box.value = checkbox;
+    applyStyle(box, style);
+    ws.mergeCells(r, BODY_COL + 1, r, BODY_COL + 3);
+    const labelCell = ws.getCell(r, BODY_COL + 1);
+    labelCell.value = label;
+    applyStyle(labelCell, style);
+    const colon = ws.getCell(r, BODY_COL + 4);
+    colon.value = ":";
+    applyStyle(colon, style);
+    ws.mergeCells(r, BODY_COL + 5, r, COLSPAN);
+    const valueCell = ws.getCell(r, BODY_COL + 5);
+    valueCell.value = value;
+    applyStyle(valueCell, isTotal ? STYLE.totalNumber : STYLE.number);
+    valueCell.numFmt = NUMFMT.amount;
+    ws.getRow(r).height = 20.1;
   };
-  amountRow("총 용 역 비", 총용역비, true);
-  amountRow("순 용 역 비", 순용역비, false);
-  amountRow("부 가 가 치 세", 부가가치세, false);
+  amountRow("○", "총 용 역 비", 총용역비, 16, true);
+  amountRow("-", "순 용 역 비", 순용역비, 17, false);
+  amountRow("-", "부 가 가 치 세", 부가가치세, 18, false);
 
-  r += 1;
-  ws.mergeCells(r, 1, r, COLSPAN);
-  const orgCell = ws.getCell(r, 1);
+  ws.getRow(19).height = 23.1;
+  ws.mergeCells(20, 1, 20, COLSPAN);
+  const orgCell = ws.getCell(20, 1);
   orgCell.value = 발주기관명;
   orgCell.font = { name: "맑은 고딕", size: 12, bold: true };
   orgCell.alignment = { horizontal: "center", vertical: "middle" };
+  ws.getRow(20).height = 23.1;
+  ws.getRow(21).height = 14.3;
 }
 
 // ---- 공통 컴포넌트: 2행짜리 "공종표" 헤더 (총괄·일위대가가 함께 쓴다) ----
@@ -202,11 +241,29 @@ const COST_TABLE_COLUMNS = [
   { key: "비고", header: "비 고", vmerge: true, width: 14 },
 ];
 
+// "3.총괄" 전용 헤더 — 사용자가 챙겨온 실제 공문서 총괄표 견본(2026-12-24)을 반영해, 노무비도
+// 단가 칸을 갖추고 재료비 칸(용역이라 항상 "-")을 더하고 "합계(단가·금액)"는 "총액" 한 칸으로
+// 단순화했다. 일위대가 탭은 이 견본과 무관해 기존 COST_TABLE_COLUMNS를 그대로 쓴다 — 두 표가
+// 서로 다른 열 배치를 쓰게 되므로 writeCostTableHeader에 열 구성을 넘기게 바꿨다.
+// 열 너비는 사용자가 챙겨온 실제 견본 파일(견본.xlsx, 2026-12-24) xl/worksheets/sheet2.xml의
+// <x:cols>를 그대로 읽어서 옮긴 값이다 — 추측이 아니라 원본 수치.
+const OVERALL_COST_TABLE_COLUMNS = [
+  { key: "공종", header: "공 종", vmerge: true, width: 22 },
+  { key: "규격", header: "규 격", vmerge: true, width: 4.625 },
+  { key: "수량", header: "수 량", vmerge: true, width: 7 },
+  { key: "단위", header: "단 위", vmerge: true, width: 4.625 },
+  { key: "노무비", header: "노   무   비", sub: ["단 가", "금    액"], width: [6.625, 17.25] },
+  { key: "재료비", header: "재   료   비", sub: ["단 가", "금   액"], width: [6.625, 8.625] },
+  { key: "경비", header: "경   비", sub: ["단 가", "금   액"], width: [6.625, 15.625] },
+  { key: "총액", header: "총     액", vmerge: true, width: 22.5 },
+  { key: "비고", header: "비고", vmerge: true, width: 5.625 },
+];
+
 // 데이터를 채우는 함수들이 "몇 번째 열인지" 몰라도 되게, 키 이름 → 열 번호 지도를 돌려준다.
-function writeCostTableHeader(ws) {
+function writeCostTableHeader(ws, columns = COST_TABLE_COLUMNS) {
   let col = 1;
   const colMap = {};
-  COST_TABLE_COLUMNS.forEach((c) => {
+  columns.forEach((c) => {
     colMap[c.key] = col;
     if (c.vmerge) {
       ws.mergeCells(1, col, 2, col);
@@ -236,12 +293,28 @@ function writeCostTableHeader(ws) {
 }
 
 // ---- 3) 총괄 — 고정 비용 항목(직접인건비→…→총용역비) + 최종 금액 ----
-function buildOverallSheet(ws, { rows }) {
-  const colMap = writeCostTableHeader(ws);
-  const amountCols = { 노무비: colMap["노무비"], 경비금액: colMap["경비"] + 1, 합계금액: colMap["합계"] + 1 };
+// index.js가 넘기는 row 데이터의 키 이름(노무비/경비금액/합계금액/비고)은 그대로 둔 채, 그
+// 값을 OVERALL_COST_TABLE_COLUMNS가 정한 새 열 위치(합계금액 → "총액" 한 칸)로만 꽂아준다 —
+// 바구니 20여 개의 호출부(rows 배열)를 하나도 고치지 않고 견본 서식을 적용하기 위한 설계.
+// 3행에 "○ 용역명 총괄표" 제목줄(병합 없이 A3 한 칸 — 글자가 옆 빈 칸으로 흘러넘치게 두는 게
+// 원본 견본 방식)을 끼워 넣고, 항목 행 사이사이에 빈 줄을 하나씩 두는 것까지 원본 그대로
+// 반영했다(사용자 견본 반영, 2026-12-24) — 그래서 데이터 행은 4,6,8,10… 한 칸씩 건너뛴다.
+// index.js의 수식 문자열(행 번호)도 전부 이 간격에 맞춰 다시 밀었다.
+function buildOverallSheet(ws, { 용역명, rows }) {
+  const colMap = writeCostTableHeader(ws, OVERALL_COST_TABLE_COLUMNS);
+  const amountCols = { 노무비: colMap["노무비"] + 1, 경비금액: colMap["경비"] + 1, 합계금액: colMap["총액"] };
+  // 용역(엔지니어링 서비스) 특성상 재료비·단가 항목은 구조적으로 값이 없다 — 빈칸이 아니라
+  // "원래 없는 항목"이라는 뜻의 대시로 채워 공문서 관례에 맞춘다(2026-12-24, 견본 반영).
+  const dashCols = [colMap["노무비"], colMap["재료비"], colMap["재료비"] + 1, colMap["경비"]];
+
+  const titleCell = ws.getCell(3, colMap["공종"]);
+  titleCell.value = `  ○ ${용역명} 총괄표`;
+  titleCell.font = FONT_TOTAL;
+  titleCell.alignment = { horizontal: "left", vertical: "middle" };
+  ws.getRow(3).height = 27;
 
   rows.forEach((row, ri) => {
-    const r = 3 + ri;
+    const r = 4 + ri * 2;
     const labelStyle = row.bold ? STYLE.totalLabel : STYLE.label;
     const numStyle = row.bold ? STYLE.totalNumber : STYLE.number;
 
@@ -257,14 +330,15 @@ function buildOverallSheet(ws, { rows }) {
       if (row[key] != null) cell.numFmt = NUMFMT.amount;
     });
 
-    // 비어 있는 칸(경비 단가/합계 단가/비고)도 테두리는 맞춰준다.
-    [colMap["경비"], colMap["합계"], colMap["비고"]].forEach((col) => {
+    dashCols.forEach((col) => {
       const cell = ws.getCell(r, col);
-      if (!cell.value) {
-        cell.value = col === colMap["비고"] ? row.비고 ?? "" : "";
-        applyStyle(cell, col === colMap["비고"] ? STYLE.center : numStyle);
-      }
+      cell.value = "-";
+      applyStyle(cell, numStyle);
     });
+
+    const noteCell = ws.getCell(r, colMap["비고"]);
+    noteCell.value = row.비고 ?? "";
+    applyStyle(noteCell, STYLE.center);
   });
 }
 
