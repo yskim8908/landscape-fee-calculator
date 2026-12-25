@@ -30,6 +30,7 @@ const ruralMaintenanceCalc = require("./serviceBlueprint/ruralMaintenance/calc.j
 const mountainHazardReviewCalc = require("./serviceBlueprint/mountainHazardReview/calc.js");
 const smartGreenIndustrialComplexCalc = require("./serviceBlueprint/smartGreenIndustrialComplex/calc.js");
 const electricalEngineeringCalc = require("./serviceBlueprint/electricalEngineering/calc.js");
+const infoCommSupervisionCalc = require("./serviceBlueprint/infoCommSupervision/calc.js");
 // 서식 라이브러리는 exceljs를 직접 require하지 않아(빌더 함수들이 워크북이 아니라
 // 이미 만들어진 워크시트만 건드린다) 배포 시 "소스코드 분석" 단계에 영향이 없다 — 최상단에서
 // 바로 불러와도 안전하다(exceljs 자체의 지연 로딩은 build*Excel 함수 안에서 그대로 유지).
@@ -298,6 +299,8 @@ const DIRECTIVE_TEMPLATE_RESOLVERS = {
   landscape: { folder: "landscape", assert: (d) => assertLandscapeInput(d) },
   ruralRestructuringBasic: { folder: "ruralRestructuring", assert: (d) => assertRuralRestructuringInput(d, "basic") },
   ruralRestructuringImplementation: { folder: "ruralRestructuring", assert: (d) => assertRuralRestructuringInput(d, "implementation") },
+  infoCommSupervisionGeneral: { folder: "infoCommSupervision", assert: (d) => assertInfoCommSupervisionInput(d, "general") },
+  infoCommSupervisionApartment: { folder: "infoCommSupervision", assert: (d) => assertInfoCommSupervisionInput(d, "apartment") },
   ruralMaintenance: { folder: "ruralMaintenance", assert: (d) => assertRuralMaintenanceInput(d) },
   mountainHazardReview: { folder: "mountainHazardReview", assert: (d) => assertMountainHazardReviewInput(d) },
   smartGreenIndustrialComplex: { folder: "smartGreenIndustrialComplex" },
@@ -11320,6 +11323,451 @@ async function prepareElectricalEngineeringSystemAnalysisItem(rawInput) {
   return prepareElectricalEngineeringItem("systemAnalysis", rawInput);
 }
 
+// ============================================================================
+// 66. 정보통신공사 감리 (infoCommSupervision) — variant "general"(제2장 일반 정보통신공사 감리) /
+// "apartment"(제3장 공동주택 정보통신공사 감리). 두 variant가 폴더 하나(infoCommSupervision)를
+// 공유하되 카탈로그에는 별도 품목 2개로 노출한다(ruralRestructuring/electricalEngineering과 같은
+// 구조). 이 바구니만의 특이점 — "책임감리원등급"/"보조감리원등급"(targetGrade)을 사용자가 직접
+// 선택해 넘겨야 하고, computeCriteriaResult()가 5개 인자(variant, criteriaRows, input,
+// targetGrade, wageByGrade)를 받는다(calc.js 참고). filterApplicableRows()는
+// computeCriteriaResult() 내부에서 이미 호출되므로 여기서 또 호출하지 않는다 — criteriaRows
+// (원본, technicalRows 매핑용)와 criteriaResult(필터링+계산 결과)는 길이가 다를 수 있어
+// technicalRows는 반드시 criteriaResult 자신을 순회해야 한다(원본 criteriaRows를 인덱스로
+// 다시 매칭하지 않는다 — apartment에서 보조감리원 행이 필터링되면 자리가 밀린다).
+// ============================================================================
+const INFO_COMM_SUPERVISION_SECTOR_COL = 4; // 노임단가표 "정보통신" 열(VLOOKUP 열번호) — infoCommSupervisionCalc.WAGE_FIELD와 일치
+const INFO_COMM_SUPERVISION_FACTOR_SHEET = "6.보정계수·환산계수 산출";
+const INFO_COMM_SUPERVISION_INSURANCE_SHEET = "9.엔지니어링공제비";
+const INFO_COMM_SUPERVISION_VARIANT_LABEL = { general: "일반감리", apartment: "공동주택감리" };
+
+function assertInfoCommSupervisionInput(data, variant) {
+  const d = data || {};
+  const num = (v) => Math.max(0, Number(v) || 0);
+  const GRADES = infoCommSupervisionCalc.GRADES;
+
+  const 책임감리원등급 = GRADES.includes(d.책임감리원등급) ? d.책임감리원등급 : null;
+  if (!책임감리원등급) {
+    throw new HttpsError("invalid-argument", "책임감리원 등급을 선택해주세요.");
+  }
+  const 보조감리원등급 = GRADES.includes(d.보조감리원등급) ? d.보조감리원등급 : 책임감리원등급;
+
+  const common = {
+    variant,
+    책임감리원등급,
+    보조감리원등급,
+    rates: d.rates ? d.rates : {},
+  };
+
+  if (variant === "general") {
+    const input = {
+      ...common,
+      공사기간Mp: num(d.공사기간Mp),
+      총공사비억: num(d.총공사비억),
+      월평균근무일수: num(d.월평균근무일수),
+      공종분류: d.공종분류 || "보통공종",
+      공사성격: d.공사성격 || "신설",
+      철도운행선차단: !!d.철도운행선차단,
+      지역특성: d.지역특성 || "일반지역",
+      사업연장Lp: num(d.사업연장Lp),
+      참여공사업자수: num(d.참여공사업자수),
+    };
+    if (input.총공사비억 <= 0) {
+      throw new HttpsError("invalid-argument", "총공사비(억원)를 입력해주세요.");
+    }
+    return input;
+  }
+  if (variant === "apartment") {
+    const input = {
+      ...common,
+      공사기간Ma: num(d.공사기간Ma),
+      주택유형: d.주택유형 || "민간",
+      세대수: num(d.세대수),
+    };
+    if (input.세대수 <= 0) {
+      throw new HttpsError("invalid-argument", "세대수를 입력해주세요.");
+    }
+    return input;
+  }
+  throw new HttpsError("invalid-argument", `알 수 없는 variant입니다: ${variant}`);
+}
+
+async function runInfoCommSupervisionCalculation(variant, input) {
+  const db = admin.firestore();
+  const [criteriaRows, wageByGrade] = await Promise.all([
+    infoCommSupervisionCalc.fetchCriteriaRows(db, variant),
+    infoCommSupervisionCalc.fetchWageByGrade(db),
+  ]);
+  const targetGrade = { 책임감리원등급: input.책임감리원등급, 보조감리원등급: input.보조감리원등급 || input.책임감리원등급 };
+  const criteriaResult = infoCommSupervisionCalc.computeCriteriaResult(variant, criteriaRows, input, targetGrade, wageByGrade);
+  const labor = infoCommSupervisionCalc.computeLaborCost(criteriaResult, wageByGrade);
+  const statement = environmentCalc.computeStatement(labor.직접인건비, input.rates);
+  return { criteriaRows, wageByGrade, criteriaResult, labor, statement };
+}
+
+// criteriaResult는 이미 filterApplicableRows()를 거친 결과라 원본 criteriaRows와 길이가 다를 수
+// 있다(apartment에서 보조감리원 행이 빠질 때) — 따라서 반드시 criteriaResult/labor.rows 자신을
+// 순회하고, 원본 criteriaRows를 인덱스로 다시 참조하지 않는다.
+function infoCommSupervisionTechnicalRows(criteriaResult, labor) {
+  return criteriaResult
+    .map((r, i) => ({
+      업무구분: r.업무구분, 단계: r.단계, 역할: r.역할, 단위: r.단위, grades: r.grades,
+      기간: labor.rows[i].기간 || 1, 계: labor.rows[i].계 || 0, 정의: r.정의,
+    }))
+    .filter((r) => r.계 > 0);
+}
+
+// criteriaResult(calc.js)에 이미 적용배율·비고(실제로 적용된 보정계수 설명)가 들어있으므로
+// 여기서 다시 계산하지 않고 그대로 가져다 쓴다. criteriaResult 자신을 순회한다(위 함수와 동일
+// 이유 — 필터링된 결과 기준으로 자리번호를 맞춘다).
+function infoCommSupervisionFactorRows(criteriaResult) {
+  return criteriaResult.map((row) => {
+    const entry = {
+      업무구분: `${row.단계 ? `${row.단계} - ` : ""}${row.업무구분}${row.역할 ? ` (${row.역할})` : ""}`,
+      적용배율: row.적용배율,
+      비고: row.비고,
+    };
+    infoCommSupervisionCalc.GRADES.forEach((g) => {
+      entry[`최종_${g}`] = row.grades[g] || "";
+    });
+    return entry;
+  });
+}
+
+async function buildInfoCommSupervisionExcel(variant, {
+  용역명, 발주기관명, 과업대상지, 과업기간표시,
+  input, wageByGrade, criteriaResult, labor, statement,
+}) {
+  const ExcelJS = require("exceljs");
+  const GRADES = infoCommSupervisionCalc.GRADES;
+
+  const factorRows = infoCommSupervisionFactorRows(criteriaResult);
+
+  const 사업조건 = variant === "general"
+    ? [
+        { 항목: "공사기간", 값: `${input.공사기간Mp}개월` },
+        { 항목: "총공사비", 값: `${input.총공사비억.toLocaleString("ko-KR")}억원` },
+        { 항목: "공종분류", 값: input.공종분류 },
+        { 항목: "공사성격", 값: input.공사성격 },
+        { 항목: "지역특성", 값: input.지역특성 },
+        { 항목: "사업연장", 값: `${input.사업연장Lp}km` },
+        { 항목: "참여 공사업자수", 값: `${input.참여공사업자수}개사` },
+        { 항목: "책임감리원 등급", 값: input.책임감리원등급 },
+      ]
+    : [
+        { 항목: "공사기간", 값: `${input.공사기간Ma}개월` },
+        { 항목: "주택유형", 값: input.주택유형 },
+        { 항목: "세대수", 값: `${input.세대수.toLocaleString("ko-KR")}세대` },
+        { 항목: "책임감리원 등급", 값: input.책임감리원등급 },
+        { 항목: "보조감리원 등급", 값: input.보조감리원등급 },
+      ];
+
+  const 적용계수 = variant === "general"
+    ? [
+        { 항목: "보정계수(공사난이도)", 값: infoCommSupervisionCalc.difficultyFactorGeneral(input.총공사비억) },
+        { 항목: "보정계수(공종분류)", 값: infoCommSupervisionCalc.workCategoryFactorGeneral(input.공종분류) },
+        { 항목: "보정계수(공사성격)", 값: infoCommSupervisionCalc.constructionNatureFactorGeneral(input.공사성격, input.철도운행선차단) },
+        { 항목: "보정계수(지역특성)", 값: infoCommSupervisionCalc.regionFactorGeneral(input.지역특성) },
+        { 항목: "보정계수(원거리특성)", 값: infoCommSupervisionCalc.distanceFactorGeneral(input.사업연장Lp) },
+        { 항목: "보정계수(참여공사업자수)", 값: infoCommSupervisionCalc.contractorCountFactorGeneral(input.참여공사업자수) },
+      ]
+    : [
+        { 항목: "보정계수(공공주택특성)", 값: infoCommSupervisionCalc.publicHousingFactorApartment(input) },
+      ];
+  const 과업별시작행 = excelLib.factorSheetTaskStartRow(사업조건.length, 적용계수.length);
+
+  const laborItems = criteriaResult.map((row, i) => ({
+    업무구분: factorRows[i].업무구분,
+    단위: row.단위,
+    기간: labor.rows[i].기간 || 1,
+    counts: row.grades,
+    적용배율: excelLib.formulaCell(`'${INFO_COMM_SUPERVISION_FACTOR_SHEET}'!B${과업별시작행 + i}`, factorRows[i].적용배율),
+  }));
+  const { rows: icsLaborRows, 직접인건비 } = excelLib.buildLaborRows(laborItems, GRADES, wageByGrade, INFO_COMM_SUPERVISION_SECTOR_COL);
+  const icsMoneyCol = excelLib.gradeColLetter(GRADES.length + 3);
+  const laborRange = `${icsMoneyCol}3:${icsMoneyCol}${2 + laborItems.length}`;
+
+  const { rates } = statement;
+  const byType = Object.fromEntries(statement.rows.map((r) => [r.공종, r.금액]));
+  const 직접경비 = rates.직접경비;
+  const 제경비 = byType["제경비"];
+  const 기술료 = byType["기술료"];
+  const 소계 = 직접인건비 + 직접경비 + 제경비 + 기술료;
+  const 손해공제비기본값 = byType["손해공제비"];
+  const 합계 = 소계 + 손해공제비기본값;
+  const 부가세 = byType["부가가치세"];
+  const 총용역비 = statement.도급예정액;
+
+  const today = new Date();
+  const 연도 = `${today.getFullYear()}년`;
+  const 작성연월 = `${today.getFullYear()}년 ${today.getMonth() + 1}월`;
+
+  const wb = new ExcelJS.Workbook();
+
+  excelLib.buildCoverPageSheet(wb.addWorksheet("1.설계표지"), { 연도, 용역명, 발주기관명 });
+
+  excelLib.buildSummarySheet(wb.addWorksheet("2.갑지"), {
+    용역명,
+    작성연월,
+    사업위치: 과업대상지,
+    사업개요: [`정보통신공사 감리(${INFO_COMM_SUPERVISION_VARIANT_LABEL[variant]}) 용역(세부내역 7.경비·산출내역서 참조)`],
+    사업기간: 과업기간표시,
+    총용역비: excelLib.formulaCell("'3.총괄'!K22", 총용역비),
+    순용역비: excelLib.formulaCell("'3.총괄'!K18", 합계),
+    부가가치세: excelLib.formulaCell("'3.총괄'!K20", 부가세),
+    발주기관명,
+  });
+
+  excelLib.buildOverallSheet(wb.addWorksheet("3.총괄"), {
+    용역명,
+    rows: [
+      { label: "1. 직접인건비", 노무비: excelLib.formulaCell(`SUM('5.투입인원수 산정'!${laborRange})`, 직접인건비), 합계금액: excelLib.formulaCell("F4", 직접인건비) },
+      { label: "2. 직접경비", 경비금액: excelLib.formulaCell("'7.경비'!F6", 직접경비), 합계금액: excelLib.formulaCell("J6", 직접경비) },
+      { label: "3. 제경비", 합계금액: excelLib.formulaCell("K4*110/100", 제경비), 비고: `직접인건비×${rates.제경비율}%` },
+      { label: "4. 기술료", 합계금액: excelLib.formulaCell("(K4+K8)*20/100", 기술료), 비고: `(직접인건비+제경비)×${rates.기술료율}%` },
+      { label: "소   계", 합계금액: excelLib.formulaCell("SUM(K4:K10)", 소계), bold: true },
+      { label: "5. 손해배상공제료", 합계금액: excelLib.formulaCell(`'${INFO_COMM_SUPERVISION_INSURANCE_SHEET}'!B5`, 손해공제비기본값), 비고: "엔지니어링공제조합 견적 반영" },
+      { label: "6. 절   사", 합계금액: 0, 비고: "미적용(정책 미정)" },
+      { label: "합   계", 합계금액: excelLib.formulaCell("SUM(K12:K16)", 합계), bold: true },
+      { label: "7. 부가가치세", 합계금액: excelLib.formulaCell("K18*10/100", 부가세), 비고: `합계×${rates.부가세율}%` },
+      { label: "총 용 역 비", 합계금액: excelLib.formulaCell("K18+K20", 총용역비), bold: true },
+    ],
+  });
+
+  const unitPriceItemDefs = criteriaResult.map((row, i) => ({
+    품목명: factorRows[i].업무구분,
+    기간: labor.rows[i].기간 || 1,
+    등급별: GRADES.filter((g) => row.grades[g] > 0).map((g) => ({
+      등급: g,
+      인원: excelLib.formulaCell(laborSheetCellRef(GRADES, g, i), row.grades[g]),
+    })),
+  }));
+  excelLib.buildUnitPriceListSheet(wb.addWorksheet("4.일위대가"), {
+    items: excelLib.buildUnitPriceItems(unitPriceItemDefs, wageByGrade, INFO_COMM_SUPERVISION_SECTOR_COL),
+  });
+
+  const laborSheet = wb.addWorksheet("5.투입인원수 산정");
+  excelLib.buildLaborEstimateSheet(laborSheet, { GRADES, rows: icsLaborRows });
+  excelLib.embedReferenceImages(wb, laborSheet, {
+    buffers: readCriteriaImages("infoCommSupervision", "투입인원수_산정기준", variant),
+    startCol: nextFreeCol(laborSheet), row: 0, width: 420, height: 594,
+  });
+
+  const factorSheet = wb.addWorksheet(INFO_COMM_SUPERVISION_FACTOR_SHEET);
+  const factorSheetResult = excelLib.buildFactorSheet(factorSheet, {
+    사업조건,
+    적용계수,
+    과업별적용: {
+      columns: [
+        { key: "업무구분", type: "name", header: "업 무 구 분" },
+        { key: "적용배율", type: "qty", header: "적용배율" },
+        { key: "비고", type: "note", header: "비 고" },
+        ...GRADES.map((g) => ({ key: `최종_${g}`, type: "qty", header: `${g}\n(최종)` })),
+      ],
+      rows: factorRows,
+    },
+  });
+  if (factorSheetResult.과업별시작행 !== 과업별시작행) {
+    throw new Error(`"5.투입인원수 산정"이 참조한 행(${과업별시작행})과 실제 "${INFO_COMM_SUPERVISION_FACTOR_SHEET}" 레이아웃이 어긋났다.`);
+  }
+  excelLib.embedReferenceImages(wb, factorSheet, {
+    buffers: readCriteriaImages("infoCommSupervision", "환산계수_보정계수", variant),
+    startCol: nextFreeCol(factorSheet), row: 0, width: 420, height: 594,
+  });
+
+  excelLib.buildListSheet(wb.addWorksheet("7.경비"), {
+    title: "단   가   산   출   서",
+    columns: [
+      { key: "항목", type: "name", header: "항 목" },
+      { key: "산출내역", type: "spec", header: "산 출 내 역", width: 32 },
+      { key: "수량", type: "qty", header: "수 량" },
+      { key: "단위", type: "unit", header: "단 위" },
+      { key: "단가", type: "amount", header: "단 가" },
+      { key: "금액", type: "amount", header: "금 액" },
+    ],
+    rows: buildDirectExpenseRows(직접경비, ["제출도서 인쇄비", "현장상주 경비", "시험장비 임차비"]),
+    totalColumns: ["금액"],
+  });
+
+  const wageTable = await environmentCalc.fetchWageTableRows(admin.firestore());
+  const wageSheet = wb.addWorksheet("8.노임단가");
+  excelLib.buildListSheet(wageSheet, {
+    title: "노   임   단   가",
+    columns: [
+      { key: "직종명", type: "name", header: "직 종 명", width: 14 },
+      ...["기계설비", "전기", "정보통신", "건설", "환경", "원자력", "기타"].map((f) => ({ key: f, type: "amount", header: f, width: 12 })),
+    ],
+    rows: wageTable,
+    totalColumns: [],
+  });
+  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 10, row: 0, width: 480, height: 679 });
+
+  excelLib.buildEngineeringInsuranceSheet(wb.addWorksheet(INFO_COMM_SUPERVISION_INSURANCE_SHEET), { 견적액: 손해공제비기본값 });
+
+  wb.eachSheet((ws) => excelLib.applyCleanPrintFrame(ws));
+
+  return Buffer.from(await wb.xlsx.writeBuffer());
+}
+
+async function buildInfoCommSupervisionDirective(variant, { 용역명, 발주기관명, 과업대상지, 과업기간표시, 추가요구사항, 문단수정 }) {
+  const templatePath = path.join(__dirname, "serviceBlueprint", "infoCommSupervision", "templates", `directive_${variant}.hwpx`);
+  const zip = await JSZip.loadAsync(fs.readFileSync(templatePath));
+  const sectionNames = Object.keys(zip.files).filter((n) => /^Contents\/section\d+\.xml$/i.test(n));
+
+  const today = new Date().toISOString().slice(0, 10);
+  const valueByToken = {
+    "용역명": 용역명,
+    "날짜": today,
+    "발주기관명": 발주기관명,
+    "과업대상지": 과업대상지,
+    "과업기간": 과업기간표시,
+  };
+
+  for (const name of sectionNames) {
+    let xml = await zip.file(name).async("string");
+    xml = applyParagraphEdits(xml, 문단수정);
+    xml = applyGenericExtraClauses(xml, 추가요구사항);
+    xml = xml.replace(/\{\{([^}]+)\}\}/g, (m, token) => {
+      const value = valueByToken[token.trim()];
+      return value != null ? escapeXml(value) : m;
+    });
+    zip.file(name, xml);
+  }
+
+  return zip.generateAsync({ type: "nodebuffer" });
+}
+
+function makeInfoCommSupervisionService(variant, suffix) {
+  const calcFnName = `calculateInfoCommSupervision${suffix}Fee`;
+  exports[calcFnName] = onCall({ memory: "256MiB", timeoutSeconds: 30 }, async (request) => {
+    const uid = request.auth && request.auth.uid;
+    if (!uid) throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
+
+    const input = assertInfoCommSupervisionInput(request.data, variant);
+    const { criteriaResult, labor, statement } = await runInfoCommSupervisionCalculation(variant, input);
+    return {
+      technicalRows: infoCommSupervisionTechnicalRows(criteriaResult, labor),
+      직접인건비: labor.직접인건비, statement,
+    };
+  });
+
+  const genFnName = `generateInfoCommSupervision${suffix}Documents`;
+  exports[genFnName] = onCall({ memory: "512MiB", timeoutSeconds: 60 }, async (request) => {
+    const uid = request.auth && request.auth.uid;
+    if (!uid) throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
+
+    const data = request.data || {};
+    const 용역명 = String(data.용역명 || "").trim();
+    const 발주기관명 = String(data.발주기관명 || "").trim();
+    const 과업대상지 = String(data.과업대상지 || "").trim();
+    const 과업기간일수 = Number(data.과업기간일수);
+    if (!용역명 || !발주기관명 || !과업대상지) {
+      throw new HttpsError("invalid-argument", "용역명·발주기관명·과업대상지를 모두 입력해주세요.");
+    }
+    if (!Number.isFinite(과업기간일수) || 과업기간일수 <= 0) {
+      throw new HttpsError("invalid-argument", "과업기간(일수)을 올바르게 입력해주세요.");
+    }
+
+    const input = assertInfoCommSupervisionInput(data, variant);
+    const { wageByGrade, criteriaResult, labor, statement } = await runInfoCommSupervisionCalculation(variant, input);
+    await consumeGeneration(uid);
+
+    const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
+    const 추가요구사항 = sanitizeExtraClauses(data.추가요구사항);
+    const 문단수정 = sanitizeParagraphEdits(data.문단수정);
+    const [xlsxBuf, hwpxBuf] = await Promise.all([
+      buildInfoCommSupervisionExcel(variant, { 용역명, 발주기관명, 과업대상지, 과업기간표시, input, wageByGrade, criteriaResult, labor, statement }),
+      buildInfoCommSupervisionDirective(variant, { 추가요구사항, 문단수정, 용역명, 발주기관명, 과업대상지, 과업기간표시 }),
+    ]);
+
+    return {
+      fileBaseName: 용역명,
+      도급예정액: statement.도급예정액,
+      statement,
+      xlsxBase64: xlsxBuf.toString("base64"),
+      hwpxBase64: hwpxBuf.toString("base64"),
+    };
+  });
+
+  const previewFnName = `previewInfoCommSupervision${suffix}Directive`;
+  exports[previewFnName] = onCall({ memory: "256MiB", timeoutSeconds: 30 }, async (request) => {
+    const uid = request.auth && request.auth.uid;
+    if (!uid) throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
+
+    const data = request.data || {};
+    const 용역명 = String(data.용역명 || "").trim();
+    const 발주기관명 = String(data.발주기관명 || "").trim();
+    const 과업대상지 = String(data.과업대상지 || "").trim();
+    const 과업기간일수 = Number(data.과업기간일수);
+    if (!용역명 || !발주기관명 || !과업대상지) {
+      throw new HttpsError("invalid-argument", "용역명·발주기관명·과업대상지를 모두 입력해주세요.");
+    }
+    if (!Number.isFinite(과업기간일수) || 과업기간일수 <= 0) {
+      throw new HttpsError("invalid-argument", "과업기간(일수)을 올바르게 입력해주세요.");
+    }
+
+    const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
+    const 추가요구사항 = sanitizeExtraClauses(data.추가요구사항);
+    const 문단수정 = sanitizeParagraphEdits(data.문단수정);
+    const hwpxBuf = await buildInfoCommSupervisionDirective(variant, { 추가요구사항, 문단수정, 용역명, 발주기관명, 과업대상지, 과업기간표시 });
+    return { previewText: await extractReadableText(hwpxBuf) };
+  });
+}
+
+makeInfoCommSupervisionService("general", "General");
+makeInfoCommSupervisionService("apartment", "Apartment");
+
+async function prepareInfoCommSupervisionItem(variant, rawInput) {
+  const input = assertInfoCommSupervisionInput(rawInput, variant);
+  const { wageByGrade, criteriaResult, labor } = await runInfoCommSupervisionCalculation(variant, input);
+  const GRADES = infoCommSupervisionCalc.GRADES;
+  const factorRows = infoCommSupervisionFactorRows(criteriaResult);
+  const rows = criteriaResult.map((row, i) => ({
+    업무구분: factorRows[i].업무구분,
+    단위: row.단위,
+    기간: labor.rows[i].기간 || 1,
+    기준grades: row.grades,
+    grades: row.grades,
+    적용배율: row.적용배율,
+    비고: row.비고,
+  }));
+  const unitPriceItemDefs = criteriaResult.map((row, i) => ({
+    품목명: factorRows[i].업무구분,
+    기간: labor.rows[i].기간 || 1,
+    등급별: GRADES.filter((g) => row.grades[g] > 0).map((g) => ({ 등급: g, 인원: row.grades[g] })),
+  }));
+  const 사업조건 = variant === "general"
+    ? [
+        { 항목: "공사기간", 값: `${input.공사기간Mp}개월` },
+        { 항목: "총공사비", 값: `${input.총공사비억.toLocaleString("ko-KR")}억원` },
+        { 항목: "책임감리원 등급", 값: input.책임감리원등급 },
+      ]
+    : [
+        { 항목: "공사기간", 값: `${input.공사기간Ma}개월` },
+        { 항목: "세대수", 값: `${input.세대수.toLocaleString("ko-KR")}세대` },
+        { 항목: "책임감리원 등급", 값: input.책임감리원등급 },
+        { 항목: "보조감리원 등급", 값: input.보조감리원등급 },
+      ];
+  return {
+    key: `infoCommSupervision${variant === "general" ? "General" : "Apartment"}`,
+    label: `정보통신공사 감리 - ${INFO_COMM_SUPERVISION_VARIANT_LABEL[variant]}`,
+    GRADES, SECTOR_COL: INFO_COMM_SUPERVISION_SECTOR_COL, wageKeyByGrade: {}, wageByGrade,
+    rows,
+    사업조건,
+    적용계수: [],
+    unitPriceItemDefs,
+    직접인건비: labor.직접인건비,
+    직접경비: (input.rates && input.rates.직접경비) ?? 5000000,
+    설명: `정보통신공사 감리 ${INFO_COMM_SUPERVISION_VARIANT_LABEL[variant]} 용역`,
+    referenceImages: { basketFolder: "infoCommSupervision", variant },
+  };
+}
+async function prepareInfoCommSupervisionGeneralItem(rawInput) {
+  return prepareInfoCommSupervisionItem("general", rawInput);
+}
+async function prepareInfoCommSupervisionApartmentItem(rawInput) {
+  return prepareInfoCommSupervisionItem("apartment", rawInput);
+}
+
 const COMBINED_ADAPTERS = {
   environment: prepareEnvironmentItem,
   traffic: prepareTrafficItem,
@@ -11348,6 +11796,8 @@ const COMBINED_ADAPTERS = {
   ruralRestructuringImplementation: prepareRuralRestructuringImplementationItem,
   electricalEngineeringDiagnosis: prepareElectricalEngineeringDiagnosisItem,
   electricalEngineeringSystemAnalysis: prepareElectricalEngineeringSystemAnalysisItem,
+  infoCommSupervisionGeneral: prepareInfoCommSupervisionGeneralItem,
+  infoCommSupervisionApartment: prepareInfoCommSupervisionApartmentItem,
 };
 
 async function runCombinedCalculation(selections) {

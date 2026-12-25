@@ -122,6 +122,12 @@
         const calculateRuralRestructuringImplementationFee = httpsCallable(functions, "calculateRuralRestructuringImplementationFee");
         const generateRuralRestructuringImplementationDocuments = httpsCallable(functions, "generateRuralRestructuringImplementationDocuments");
         const previewRuralRestructuringImplementationDirective = httpsCallable(functions, "previewRuralRestructuringImplementationDirective");
+        const calculateInfoCommSupervisionGeneralFee = httpsCallable(functions, "calculateInfoCommSupervisionGeneralFee");
+        const generateInfoCommSupervisionGeneralDocuments = httpsCallable(functions, "generateInfoCommSupervisionGeneralDocuments");
+        const previewInfoCommSupervisionGeneralDirective = httpsCallable(functions, "previewInfoCommSupervisionGeneralDirective");
+        const calculateInfoCommSupervisionApartmentFee = httpsCallable(functions, "calculateInfoCommSupervisionApartmentFee");
+        const generateInfoCommSupervisionApartmentDocuments = httpsCallable(functions, "generateInfoCommSupervisionApartmentDocuments");
+        const previewInfoCommSupervisionApartmentDirective = httpsCallable(functions, "previewInfoCommSupervisionApartmentDirective");
         const draftAdditionalDirectiveClauses = httpsCallable(functions, "draftAdditionalDirectiveClauses");
         const draftParagraphEdit = httpsCallable(functions, "draftParagraphEdit");
         const interpretDirectiveRequest = httpsCallable(functions, "interpretDirectiveRequest");
@@ -3036,6 +3042,142 @@
             },
         ];
 
+        // ── 질문 대본 — 「정보통신공사 감리 표준품셈」(2025.01 공표) 제2장 "일반 정보통신공사
+        // 감리". yongyeok/functions/serviceBlueprint/infoCommSupervision/calc.js(variant
+        // "general")와 1:1 대응.
+        const INFO_COMM_SUPERVISION_GENERAL_QUESTIONS = [
+            {
+                id: "용역명", type: "text",
+                ask: "안녕하세요. AI채팅이 정보통신공사 감리(일반감리) 산출내역서와 과업지시서 작성을 도와드릴게요.\n먼저, 이번 용역의 정식 명칭이 뭔가요?",
+                hint: "과업지시서 표지와 본문에 그대로 들어갑니다.",
+                placeholder: "예: OO지구 정보통신공사 감리용역",
+            },
+            {
+                id: "발주기관명", type: "text",
+                ask: "발주하시는 기관(또는 회사) 이름을 알려주세요.",
+                placeholder: "예: OO군청",
+            },
+            {
+                id: "과업대상지", type: "text",
+                ask: "사업 대상지 위치를 알려주세요.",
+                placeholder: "예: OO군 일원",
+            },
+            {
+                id: "책임감리원등급", type: "select",
+                ask: "책임감리원 등급을 선택해주세요.",
+                hint: "이 공사에 법적으로 배치해야 하는 책임감리원의 등급이에요(정보통신공사업법 시행령 제8조의3).",
+                options: ["기술사", "특급감리원", "고급감리원", "중급감리원", "초급감리원"],
+            },
+            {
+                id: "총공사비억", type: "number",
+                ask: "총공사비는 억원 단위로 얼마인가요?",
+                hint: "억원 단위로 입력해주세요.",
+                placeholder: "예: 50",
+            },
+            {
+                id: "공사기간Mp", type: "number",
+                ask: "실제 계약공사기간은 몇 개월인가요?",
+                placeholder: "예: 18",
+            },
+            {
+                id: "월평균근무일수", type: "number",
+                ask: "월평균 근무일수는 며칠인가요?",
+                hint: "한국엔지니어링협회 임금실태조사 결과 공표문의 월평균 근무일수예요 — 모르면 20 정도로 입력하시면 돼요.",
+                placeholder: "예: 20",
+            },
+            {
+                id: "공종분류", type: "select",
+                ask: "공종분류는 어디에 해당하나요?",
+                options: ["단순공종", "보통공종", "복잡공종"],
+            },
+            {
+                id: "공사성격", type: "select",
+                ask: "공사성격은 어디에 해당하나요?",
+                options: ["신설", "증설", "개량"],
+            },
+            {
+                id: "철도운행선차단", type: "select",
+                ask: "철도 운행선 차단 공정이 포함되나요?",
+                hint: "개량 공사 중 철도 운행선을 차단하는 공정이 있으면 보정계수가 더 높아져요.",
+                options: ["예", "아니오"],
+            },
+            {
+                id: "지역특성", type: "select",
+                ask: "지역특성은 어디에 해당하나요?",
+                options: ["일반지역", "도서지역", "항공및항만"],
+            },
+            {
+                id: "사업연장Lp", type: "number",
+                ask: "해당 사업의 연장은 몇 km인가요?",
+                placeholder: "예: 10",
+            },
+            {
+                id: "참여공사업자수", type: "number",
+                ask: "참여하는 공사업자수는 몇 개사인가요?",
+                placeholder: "예: 2",
+            },
+            {
+                id: "과업기간일수", type: "number",
+                ask: "과업 수행 기간은 며칠인가요?",
+                hint: "착수일로부터 며칠 안에 끝내야 하는지를 과업지시서 예정공정표에 넣어드릴게요.",
+                placeholder: "예: 540",
+            },
+        ];
+
+        // ── 질문 대본 — 「정보통신공사 감리 표준품셈」(2025.01 공표) 제3장 "공동주택 정보통신공사
+        // 감리". yongyeok/functions/serviceBlueprint/infoCommSupervision/calc.js(variant
+        // "apartment")와 1:1 대응.
+        const INFO_COMM_SUPERVISION_APARTMENT_QUESTIONS = [
+            {
+                id: "용역명", type: "text",
+                ask: "안녕하세요. AI채팅이 공동주택 정보통신공사 감리 산출내역서와 과업지시서 작성을 도와드릴게요.\n먼저, 이번 용역의 정식 명칭이 뭔가요?",
+                hint: "과업지시서 표지와 본문에 그대로 들어갑니다.",
+                placeholder: "예: OO아파트 정보통신공사 감리용역",
+            },
+            {
+                id: "발주기관명", type: "text",
+                ask: "발주하시는 기관(또는 회사) 이름을 알려주세요.",
+                placeholder: "예: OO주택공사",
+            },
+            {
+                id: "과업대상지", type: "text",
+                ask: "사업 대상지 위치를 알려주세요.",
+                placeholder: "예: OO아파트 일원",
+            },
+            {
+                id: "책임감리원등급", type: "select",
+                ask: "책임감리원 등급을 선택해주세요.",
+                options: ["기술사", "특급감리원", "고급감리원", "중급감리원", "초급감리원"],
+            },
+            {
+                id: "보조감리원등급", type: "select",
+                ask: "보조감리원 등급을 선택해주세요.",
+                hint: "민간 900세대 또는 공공 990세대 초과 시에만 실제 투입됩니다.",
+                options: ["기술사", "특급감리원", "고급감리원", "중급감리원", "초급감리원"],
+            },
+            {
+                id: "주택유형", type: "select",
+                ask: "민간주택인가요, 공공주택인가요?",
+                options: ["민간", "공공"],
+            },
+            {
+                id: "세대수", type: "number",
+                ask: "세대수는 몇 세대인가요?",
+                placeholder: "예: 1200",
+            },
+            {
+                id: "공사기간Ma", type: "number",
+                ask: "공사기간은 몇 개월인가요?",
+                placeholder: "예: 24",
+            },
+            {
+                id: "과업기간일수", type: "number",
+                ask: "과업 수행 기간은 며칠인가요?",
+                hint: "착수일로부터 며칠 안에 끝내야 하는지를 과업지시서 예정공정표에 넣어드릴게요.",
+                placeholder: "예: 720",
+            },
+        ];
+
         function buildRoadEngineInput(a) {
             const 단순단계 = a.단계 === "타당성조사";
             const base = {
@@ -3700,6 +3842,46 @@
                 }),
                 fileSuffix: "전력계통분석",
             },
+            infoCommSupervisionGeneral: {
+                label: "정보통신공사 감리 - 일반감리",
+                설명: "일반 건축물·토목시설의 정보통신공사가 설계도서 및 관계법령에 적합하게 시공되도록 감리하는 용역. 공동주택 감리(책임·보조감리원 역할 구분)와는 업무 구조가 완전히 달라 품목도 별도로 등록돼 있음.",
+                questions: INFO_COMM_SUPERVISION_GENERAL_QUESTIONS,
+                calcFn: calculateInfoCommSupervisionGeneralFee,
+                genFn: generateInfoCommSupervisionGeneralDocuments,
+                previewFn: previewInfoCommSupervisionGeneralDirective,
+                buildCalcInput: (a) => ({
+                    책임감리원등급: a.책임감리원등급, 총공사비억: a.총공사비억 || 0, 공사기간Mp: a.공사기간Mp || 0,
+                    월평균근무일수: a.월평균근무일수 || 0, 공종분류: a.공종분류 || "보통공종", 공사성격: a.공사성격 || "신설",
+                    철도운행선차단: a.철도운행선차단 === "예", 지역특성: a.지역특성 || "일반지역",
+                    사업연장Lp: a.사업연장Lp || 0, 참여공사업자수: a.참여공사업자수 || 0,
+                }),
+                buildGenInput: (a) => ({
+                    용역명: a.용역명, 발주기관명: a.발주기관명, 과업대상지: a.과업대상지, 과업기간일수: a.과업기간일수,
+                    책임감리원등급: a.책임감리원등급, 총공사비억: a.총공사비억 || 0, 공사기간Mp: a.공사기간Mp || 0,
+                    월평균근무일수: a.월평균근무일수 || 0, 공종분류: a.공종분류 || "보통공종", 공사성격: a.공사성격 || "신설",
+                    철도운행선차단: a.철도운행선차단 === "예", 지역특성: a.지역특성 || "일반지역",
+                    사업연장Lp: a.사업연장Lp || 0, 참여공사업자수: a.참여공사업자수 || 0,
+                }),
+                fileSuffix: "정보통신공사감리_일반",
+            },
+            infoCommSupervisionApartment: {
+                label: "정보통신공사 감리 - 공동주택감리",
+                설명: "공동주택의 정보통신공사를 책임감리원·보조감리원으로 나눠 감리하는 용역. 일반감리(단일 등급·보정계수 체계)와는 업무 구조가 완전히 달라 품목도 별도로 등록돼 있음.",
+                questions: INFO_COMM_SUPERVISION_APARTMENT_QUESTIONS,
+                calcFn: calculateInfoCommSupervisionApartmentFee,
+                genFn: generateInfoCommSupervisionApartmentDocuments,
+                previewFn: previewInfoCommSupervisionApartmentDirective,
+                buildCalcInput: (a) => ({
+                    책임감리원등급: a.책임감리원등급, 보조감리원등급: a.보조감리원등급 || a.책임감리원등급,
+                    주택유형: a.주택유형 || "민간", 세대수: a.세대수 || 0, 공사기간Ma: a.공사기간Ma || 0,
+                }),
+                buildGenInput: (a) => ({
+                    용역명: a.용역명, 발주기관명: a.발주기관명, 과업대상지: a.과업대상지, 과업기간일수: a.과업기간일수,
+                    책임감리원등급: a.책임감리원등급, 보조감리원등급: a.보조감리원등급 || a.책임감리원등급,
+                    주택유형: a.주택유형 || "민간", 세대수: a.세대수 || 0, 공사기간Ma: a.공사기간Ma || 0,
+                }),
+                fileSuffix: "정보통신공사감리_공동주택",
+            },
         };
 
         // 목록 폴백 화면("아래 목록에서 골라주세요")을 분야별로 묶어서 보여주기 위한 순서표 —
@@ -3729,7 +3911,7 @@
             // 그 분야명 하나를 label로 써서 소속 품셈을 전부 묶는다(기존처럼 세부 서비스명으로
             // 잘게 쪼개지 않음). "농림"이 그 첫 사례.
             { label: "농림", keys: ["ruralMaintenance", "ruralRestructuringBasic", "ruralRestructuringImplementation", "mountainHazardReview"] },
-            { label: "정보통신", keys: ["smartGreenIndustrialComplex", "electricalEngineeringDiagnosis", "electricalEngineeringSystemAnalysis"] },
+            { label: "정보통신", keys: ["smartGreenIndustrialComplex", "electricalEngineeringDiagnosis", "electricalEngineeringSystemAnalysis", "infoCommSupervisionGeneral", "infoCommSupervisionApartment"] },
         ];
 
         let currentService = null;
