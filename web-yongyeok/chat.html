@@ -107,6 +107,18 @@
         const calculateSewerPipeFee = httpsCallable(functions, "calculateSewerPipeFee");
         const generateSewerPipeDocuments = httpsCallable(functions, "generateSewerPipeDocuments");
         const previewSewerPipeDirective = httpsCallable(functions, "previewSewerPipeDirective");
+        const calculateMountainHazardReviewFee = httpsCallable(functions, "calculateMountainHazardReviewFee");
+        const generateMountainHazardReviewDocuments = httpsCallable(functions, "generateMountainHazardReviewDocuments");
+        const previewMountainHazardReviewDirective = httpsCallable(functions, "previewMountainHazardReviewDirective");
+        const calculateRuralMaintenanceFee = httpsCallable(functions, "calculateRuralMaintenanceFee");
+        const generateRuralMaintenanceDocuments = httpsCallable(functions, "generateRuralMaintenanceDocuments");
+        const previewRuralMaintenanceDirective = httpsCallable(functions, "previewRuralMaintenanceDirective");
+        const calculateRuralRestructuringBasicFee = httpsCallable(functions, "calculateRuralRestructuringBasicFee");
+        const generateRuralRestructuringBasicDocuments = httpsCallable(functions, "generateRuralRestructuringBasicDocuments");
+        const previewRuralRestructuringBasicDirective = httpsCallable(functions, "previewRuralRestructuringBasicDirective");
+        const calculateRuralRestructuringImplementationFee = httpsCallable(functions, "calculateRuralRestructuringImplementationFee");
+        const generateRuralRestructuringImplementationDocuments = httpsCallable(functions, "generateRuralRestructuringImplementationDocuments");
+        const previewRuralRestructuringImplementationDirective = httpsCallable(functions, "previewRuralRestructuringImplementationDirective");
         const draftAdditionalDirectiveClauses = httpsCallable(functions, "draftAdditionalDirectiveClauses");
         const draftParagraphEdit = httpsCallable(functions, "draftParagraphEdit");
         const interpretDirectiveRequest = httpsCallable(functions, "interpretDirectiveRequest");
@@ -2524,6 +2536,252 @@
             },
         ];
 
+
+        // ── 질문 대본 — 「산지관리 표준품셈」제2장(재해위험성 검토). variant 없음.
+        // yongyeok/functions/serviceBlueprint/mountainHazardReview/calc.js와 1:1 대응.
+        const MOUNTAIN_HAZARD_REVIEW_QUESTIONS = [
+            {
+                id: "용역명", type: "text",
+                ask: "안녕하세요. AI채팅이 산지 재해위험성 검토의견서 작성 용역 산출내역서와 과업지시서 작성을 도와드릴게요.\n먼저, 이번 용역의 정식 명칭이 뭔가요?",
+                hint: "과업지시서 표지와 본문에 그대로 들어갑니다.",
+                placeholder: "예: OO 태양광발전시설 재해위험성 검토용역",
+            },
+            {
+                id: "발주기관명", type: "text",
+                ask: "발주하시는 기관(또는 회사) 이름을 알려주세요.",
+                placeholder: "예: OO시청",
+            },
+            {
+                id: "과업대상지", type: "text",
+                ask: "사업 대상지 위치를 알려주세요.",
+                placeholder: "예: OO시 OO면 일원",
+            },
+            {
+                id: "기초조사개소수", type: "number",
+                ask: "기초조사가 필요한 재해위험조사표준지는 몇 개소인가요?",
+                hint: "산사태(토석류) 발생 우려지역을 기초조사하는 대상 개소수예요.",
+                placeholder: "예: 1",
+            },
+            {
+                id: "실태조사개소수", type: "number",
+                ask: "현장 실태조사까지 하는 표준지는 몇 개소인가요?",
+                hint: "기초조사만으로 충분하면 0으로 입력해주세요 — 보정계수가 달라져요.",
+                placeholder: "예: 1",
+            },
+            {
+                id: "사면안정해석개소수", type: "number",
+                ask: "사면안정해석이 필요한 개소는 몇 개소인가요?",
+                hint: "필요 없으면 0으로 입력해주세요.",
+                placeholder: "예: 1",
+            },
+            {
+                id: "토석류시뮬레이션개소수", type: "number",
+                ask: "토석류 시뮬레이션이 필요한 계류(溪流)는 몇 개소인가요?",
+                hint: "필요 없으면 0으로 입력해주세요.",
+                placeholder: "예: 1",
+            },
+            {
+                id: "과업기간일수", type: "number",
+                ask: "과업 수행 기간은 며칠인가요?",
+                hint: "착수일로부터 며칠 안에 끝내야 하는지를 과업지시서 예정공정표에 넣어드릴게요.",
+                placeholder: "예: 60",
+            },
+        ];
+
+        // ── 질문 대본 — 「농촌공간정비사업 표준품셈」(2024.01 공표). variant 없음.
+        // yongyeok/functions/serviceBlueprint/ruralMaintenance/calc.js와 1:1 대응.
+        // "이전지구면적"에 0을 입력하면 이전지구 관련 품목(1.3, 3.2.1~3.2.9) 10개가 내역서에서
+        // 자동으로 빠진다(전수 채움 원칙의 유일한 예외, 2026-12-25 사용자 지시).
+        const RURAL_MAINTENANCE_QUESTIONS = [
+            {
+                id: "용역명", type: "text",
+                ask: "안녕하세요. AI채팅이 농촌공간정비사업 기본계획 산출내역서와 과업지시서 작성을 도와드릴게요.\n먼저, 이번 용역의 정식 명칭이 뭔가요?",
+                hint: "과업지시서 표지와 본문에 그대로 들어갑니다.",
+                placeholder: "예: OO군 농촌공간정비사업 기본계획 수립용역",
+            },
+            {
+                id: "발주기관명", type: "text",
+                ask: "발주하시는 기관(또는 회사) 이름을 알려주세요.",
+                placeholder: "예: OO군청",
+            },
+            {
+                id: "과업대상지", type: "text",
+                ask: "사업 대상지 위치를 알려주세요.",
+                placeholder: "예: OO군 OO면 일원",
+            },
+            {
+                id: "정비지구면적", type: "number",
+                ask: "정비지구(시설을 그 자리에서 정비하는 구역) 면적은 몇 ㎡인가요?",
+                hint: "모든 농촌공간정비사업에 항상 있는 구역이에요.",
+                placeholder: "예: 200000",
+            },
+            {
+                id: "이전지구면적", type: "number",
+                ask: "이전지구(시설을 다른 부지로 옮기는 구역)가 있다면 면적을 몇 ㎡인가요?",
+                hint: "이전지구가 없으면 0으로 입력해주세요 — 관련 품목이 자동으로 빠집니다.",
+                placeholder: "예: 0",
+            },
+            {
+                id: "정비대상시설수", type: "number",
+                ask: "정비(또는 이전) 대상 시설은 몇 개인가요?",
+                hint: "축사·폐공장 등 정비대상 시설물의 개수예요.",
+                placeholder: "예: 10",
+            },
+            {
+                id: "마을수", type: "number",
+                ask: "대상지구 및 인근 마을은 몇 개인가요?",
+                placeholder: "예: 3",
+            },
+            {
+                id: "인구수", type: "number",
+                ask: "대상지구 및 인근 마을의 인구는 몇 명인가요?",
+                placeholder: "예: 500",
+            },
+            {
+                id: "기술협의횟수", type: "number",
+                ask: "주민협의회·관계기관 협의 등 기술협의는 총 몇 회 예정인가요?",
+                placeholder: "예: 4",
+            },
+            {
+                id: "과업기간일수", type: "number",
+                ask: "과업 수행 기간은 며칠인가요?",
+                hint: "착수일로부터 며칠 안에 끝내야 하는지를 과업지시서 예정공정표에 넣어드릴게요.",
+                placeholder: "예: 180",
+            },
+        ];
+
+        // ── 질문 대본 — 「농촌공간 재구조화 및 재생 기본 및 시행계획 표준품셈」(2026.01 공표).
+        // 기본계획/시행계획은 품셈 원문부터 완전히 분리된 별도 표라서, dam/waterworks식 "단계"
+        // 질문이 아니라 SERVICES 키 자체를 2개(ruralRestructuringBasic/Implementation)로 나눴다
+        // (2026-12-25 사용자 지시). yongyeok/functions/serviceBlueprint/ruralRestructuring/calc.js.
+        const RURAL_RESTRUCTURING_BASIC_QUESTIONS = [
+            {
+                id: "용역명", type: "text",
+                ask: "안녕하세요. AI채팅이 농촌공간 재구조화 및 재생 기본계획 산출내역서와 과업지시서 작성을 도와드릴게요.\n먼저, 이번 용역의 정식 명칭이 뭔가요?",
+                hint: "과업지시서 표지와 본문에 그대로 들어갑니다.",
+                placeholder: "예: OO군 농촌공간 재구조화 및 재생 기본계획 수립용역",
+            },
+            {
+                id: "발주기관명", type: "text",
+                ask: "발주하시는 기관(또는 회사) 이름을 알려주세요.",
+                placeholder: "예: OO군청",
+            },
+            {
+                id: "과업대상지", type: "text",
+                ask: "사업 대상지 위치를 알려주세요.",
+                placeholder: "예: OO군 일원",
+            },
+            {
+                id: "대상지역면적", type: "number",
+                ask: "대상지역 면적은 몇 ㎢인가요?",
+                hint: "기본계획은 10년 단위 중장기 전략을 다루는 만큼 대상지역이 큰 편이에요(600㎢ 기준으로 환산계수가 정해져요).",
+                placeholder: "예: 600",
+            },
+            {
+                id: "읍면개소수", type: "number",
+                ask: "대상지역 내 읍ㆍ면은 몇 개소인가요?",
+                placeholder: "예: 10",
+            },
+            {
+                id: "인구", type: "number",
+                ask: "대상지역 인구는 몇 명인가요?",
+                hint: "면적 대비 인구밀도에 따라 보정계수가 달라져요.",
+                placeholder: "예: 24000",
+            },
+            {
+                id: "주민공람공청회횟수", type: "number",
+                ask: "주민공람·공청회는 몇 회 예정인가요?",
+                placeholder: "예: 2",
+            },
+            {
+                id: "관계기관협의횟수", type: "number",
+                ask: "관계기관 협의는 몇 회 예정인가요?",
+                placeholder: "예: 3",
+            },
+            {
+                id: "의회의견청취횟수", type: "number",
+                ask: "의회의견 청취는 몇 회 예정인가요?",
+                placeholder: "예: 1",
+            },
+            {
+                id: "위원회자문심의지원횟수", type: "number",
+                ask: "위원회 자문·심의 지원은 몇 회 예정인가요?",
+                placeholder: "예: 1",
+            },
+            {
+                id: "과업기간일수", type: "number",
+                ask: "과업 수행 기간은 며칠인가요?",
+                hint: "착수일로부터 며칠 안에 끝내야 하는지를 과업지시서 예정공정표에 넣어드릴게요.",
+                placeholder: "예: 240",
+            },
+        ];
+
+        const RURAL_RESTRUCTURING_IMPLEMENTATION_QUESTIONS = [
+            {
+                id: "용역명", type: "text",
+                ask: "안녕하세요. AI채팅이 농촌공간 재구조화 및 재생 시행계획 산출내역서와 과업지시서 작성을 도와드릴게요.\n먼저, 이번 용역의 정식 명칭이 뭔가요?",
+                hint: "과업지시서 표지와 본문에 그대로 들어갑니다.",
+                placeholder: "예: OO군 농촌공간 재구조화 및 재생 시행계획 수립용역",
+            },
+            {
+                id: "발주기관명", type: "text",
+                ask: "발주하시는 기관(또는 회사) 이름을 알려주세요.",
+                placeholder: "예: OO군청",
+            },
+            {
+                id: "과업대상지", type: "text",
+                ask: "사업 대상지 위치를 알려주세요.",
+                placeholder: "예: OO군 OO면 일원(농촌재생활성화지역)",
+            },
+            {
+                id: "계획면적", type: "number",
+                ask: "시행계획 대상 면적은 몇 ㎡인가요?",
+                hint: "기본계획에서 지정한 농촌재생활성화지역 중 이번 시행계획(5년 단위) 범위예요(30,000㎡ 기준으로 환산계수가 정해져요).",
+                placeholder: "예: 30000",
+            },
+            {
+                id: "후보개소수", type: "number",
+                ask: "농촌특화지구 후보 개소수는 몇 개소인가요?",
+                placeholder: "예: 2",
+            },
+            {
+                id: "지정개소수", type: "number",
+                ask: "이번에 실제로 지정할 농촌특화지구는 몇 개소인가요?",
+                placeholder: "예: 1",
+            },
+            {
+                id: "읍면개소수", type: "number",
+                ask: "대상지역 내 읍ㆍ면은 몇 개소인가요?",
+                placeholder: "예: 2",
+            },
+            {
+                id: "주민공람공청회횟수", type: "number",
+                ask: "주민공람·공청회는 몇 회 예정인가요?",
+                placeholder: "예: 2",
+            },
+            {
+                id: "관계기관협의횟수", type: "number",
+                ask: "관계기관 협의는 몇 회 예정인가요?",
+                placeholder: "예: 2",
+            },
+            {
+                id: "의회의견청취횟수", type: "number",
+                ask: "의회의견 청취는 몇 회 예정인가요?",
+                placeholder: "예: 1",
+            },
+            {
+                id: "위원회자문심의지원횟수", type: "number",
+                ask: "위원회 자문·심의 지원은 몇 회 예정인가요?",
+                placeholder: "예: 1",
+            },
+            {
+                id: "과업기간일수", type: "number",
+                ask: "과업 수행 기간은 며칠인가요?",
+                hint: "착수일로부터 며칠 안에 끝내야 하는지를 과업지시서 예정공정표에 넣어드릴게요.",
+                placeholder: "예: 180",
+            },
+        ];
+
         function buildRoadEngineInput(a) {
             const 단순단계 = a.단계 === "타당성조사";
             const base = {
@@ -3046,6 +3304,86 @@
                 }),
                 fileSuffix: "조경설계",
             },
+            mountainHazardReview: {
+                label: "산지관리(재해위험성 검토)",
+                설명: "산지전용허가(660㎡~5천㎡ 미만) 또는 산지태양광 설치 시 제출하는 재해위험성 검토의견서 작성 용역. 기초조사·실태조사·사면안정해석·토석류시뮬레이션 수행 개소수 기준으로 산정.",
+                questions: MOUNTAIN_HAZARD_REVIEW_QUESTIONS,
+                calcFn: calculateMountainHazardReviewFee,
+                genFn: generateMountainHazardReviewDocuments,
+                previewFn: previewMountainHazardReviewDirective,
+                buildCalcInput: (a) => ({
+                    기초조사개소수: a.기초조사개소수 || 0, 실태조사개소수: a.실태조사개소수 || 0,
+                    사면안정해석개소수: a.사면안정해석개소수 || 0, 토석류시뮬레이션개소수: a.토석류시뮬레이션개소수 || 0,
+                }),
+                buildGenInput: (a) => ({
+                    용역명: a.용역명, 발주기관명: a.발주기관명, 과업대상지: a.과업대상지, 과업기간일수: a.과업기간일수,
+                    기초조사개소수: a.기초조사개소수 || 0, 실태조사개소수: a.실태조사개소수 || 0,
+                    사면안정해석개소수: a.사면안정해석개소수 || 0, 토석류시뮬레이션개소수: a.토석류시뮬레이션개소수 || 0,
+                }),
+                fileSuffix: "재해위험성검토",
+            },
+            ruralMaintenance: {
+                label: "농촌공간정비사업",
+                설명: "낡거나 혐오스러운 시설(축사·폐공장 등)을 그 자리에서 정비하거나 다른 부지로 이전하는 농촌공간정비사업 기본계획 수립 용역. 이전지구가 없으면 관련 품목이 자동으로 빠짐.",
+                questions: RURAL_MAINTENANCE_QUESTIONS,
+                calcFn: calculateRuralMaintenanceFee,
+                genFn: generateRuralMaintenanceDocuments,
+                previewFn: previewRuralMaintenanceDirective,
+                buildCalcInput: (a) => ({
+                    정비지구면적: a.정비지구면적 || 0, 이전지구면적: a.이전지구면적 || 0,
+                    기술협의횟수: a.기술협의횟수 || 0, 정비대상시설수: a.정비대상시설수 || 0,
+                    마을수: a.마을수 || 0, 인구수: a.인구수 || 0,
+                }),
+                buildGenInput: (a) => ({
+                    용역명: a.용역명, 발주기관명: a.발주기관명, 과업대상지: a.과업대상지, 과업기간일수: a.과업기간일수,
+                    정비지구면적: a.정비지구면적 || 0, 이전지구면적: a.이전지구면적 || 0,
+                    기술협의횟수: a.기술협의횟수 || 0, 정비대상시설수: a.정비대상시설수 || 0,
+                    마을수: a.마을수 || 0, 인구수: a.인구수 || 0,
+                }),
+                fileSuffix: "농촌공간정비",
+            },
+            ruralRestructuringBasic: {
+                label: "농촌공간 재구조화 및 재생 - 기본계획",
+                설명: "농촌의 난개발과 소멸위기에 대응해 10년 단위 중장기 전략을 수립하는 기본계획 용역. 시행계획과는 완전히 별도 발주 단위라 품목도 별도로 등록돼 있음.",
+                questions: RURAL_RESTRUCTURING_BASIC_QUESTIONS,
+                calcFn: calculateRuralRestructuringBasicFee,
+                genFn: generateRuralRestructuringBasicDocuments,
+                previewFn: previewRuralRestructuringBasicDirective,
+                buildCalcInput: (a) => ({
+                    대상지역면적: a.대상지역면적 || 0, 읍면개소수: a.읍면개소수 || 0, 인구: a.인구 || 0,
+                    주민공람공청회횟수: a.주민공람공청회횟수 || 0, 관계기관협의횟수: a.관계기관협의횟수 || 0,
+                    의회의견청취횟수: a.의회의견청취횟수 || 0, 위원회자문심의지원횟수: a.위원회자문심의지원횟수 || 0,
+                }),
+                buildGenInput: (a) => ({
+                    용역명: a.용역명, 발주기관명: a.발주기관명, 과업대상지: a.과업대상지, 과업기간일수: a.과업기간일수,
+                    대상지역면적: a.대상지역면적 || 0, 읍면개소수: a.읍면개소수 || 0, 인구: a.인구 || 0,
+                    주민공람공청회횟수: a.주민공람공청회횟수 || 0, 관계기관협의횟수: a.관계기관협의횟수 || 0,
+                    의회의견청취횟수: a.의회의견청취횟수 || 0, 위원회자문심의지원횟수: a.위원회자문심의지원횟수 || 0,
+                }),
+                fileSuffix: "농촌공간재구조화_기본계획",
+            },
+            ruralRestructuringImplementation: {
+                label: "농촌공간 재구조화 및 재생 - 시행계획",
+                설명: "기본계획에서 지정한 농촌재생활성화지역의 발전전략을 5년 단위로 사업화하는 시행계획 용역. 기본계획과는 완전히 별도 발주 단위라 품목도 별도로 등록돼 있음.",
+                questions: RURAL_RESTRUCTURING_IMPLEMENTATION_QUESTIONS,
+                calcFn: calculateRuralRestructuringImplementationFee,
+                genFn: generateRuralRestructuringImplementationDocuments,
+                previewFn: previewRuralRestructuringImplementationDirective,
+                buildCalcInput: (a) => ({
+                    계획면적: a.계획면적 || 0, 후보개소수: a.후보개소수 || 0, 지정개소수: a.지정개소수 || 0,
+                    읍면개소수: a.읍면개소수 || 0, 주민공람공청회횟수: a.주민공람공청회횟수 || 0,
+                    관계기관협의횟수: a.관계기관협의횟수 || 0, 의회의견청취횟수: a.의회의견청취횟수 || 0,
+                    위원회자문심의지원횟수: a.위원회자문심의지원횟수 || 0,
+                }),
+                buildGenInput: (a) => ({
+                    용역명: a.용역명, 발주기관명: a.발주기관명, 과업대상지: a.과업대상지, 과업기간일수: a.과업기간일수,
+                    계획면적: a.계획면적 || 0, 후보개소수: a.후보개소수 || 0, 지정개소수: a.지정개소수 || 0,
+                    읍면개소수: a.읍면개소수 || 0, 주민공람공청회횟수: a.주민공람공청회횟수 || 0,
+                    관계기관협의횟수: a.관계기관협의횟수 || 0, 의회의견청취횟수: a.의회의견청취횟수 || 0,
+                    위원회자문심의지원횟수: a.위원회자문심의지원횟수 || 0,
+                }),
+                fileSuffix: "농촌공간재구조화_시행계획",
+            },
         };
 
         // 목록 폴백 화면("아래 목록에서 골라주세요")을 분야별로 묶어서 보여주기 위한 순서표 —
@@ -3070,6 +3408,8 @@
             { label: "교통영향평가", keys: ["traffic"] },
             { label: "안전성 검토", keys: ["design_safety_review"] },
             { label: "조경설계", keys: ["landscape"] },
+            { label: "산지관리", keys: ["mountainHazardReview"] },
+            { label: "농촌공간", keys: ["ruralMaintenance", "ruralRestructuringBasic", "ruralRestructuringImplementation"] },
         ];
 
         let currentService = null;

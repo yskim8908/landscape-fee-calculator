@@ -25,6 +25,9 @@ const networkMappingCalc = require("./serviceBlueprint/networkMapping/calc.js");
 const blockSystemPlanningCalc = require("./serviceBlueprint/blockSystemPlanning/calc.js");
 const treatmentFacilityCalc = require("./serviceBlueprint/treatmentFacility/calc.js");
 const sewerPipeCalc = require("./serviceBlueprint/sewerPipe/calc.js");
+const ruralRestructuringCalc = require("./serviceBlueprint/ruralRestructuring/calc.js");
+const ruralMaintenanceCalc = require("./serviceBlueprint/ruralMaintenance/calc.js");
+const mountainHazardReviewCalc = require("./serviceBlueprint/mountainHazardReview/calc.js");
 // 서식 라이브러리는 exceljs를 직접 require하지 않아(빌더 함수들이 워크북이 아니라
 // 이미 만들어진 워크시트만 건드린다) 배포 시 "소스코드 분석" 단계에 영향이 없다 — 최상단에서
 // 바로 불러와도 안전하다(exceljs 자체의 지연 로딩은 build*Excel 함수 안에서 그대로 유지).
@@ -291,6 +294,10 @@ const DIRECTIVE_TEMPLATE_RESOLVERS = {
   river: { folder: "river", assert: (d) => assertRiverInput(d) },
   dam: { folder: "dam", assert: (d) => assertDamInput(d) },
   landscape: { folder: "landscape", assert: (d) => assertLandscapeInput(d) },
+  ruralRestructuringBasic: { folder: "ruralRestructuring", assert: (d) => assertRuralRestructuringInput(d, "basic") },
+  ruralRestructuringImplementation: { folder: "ruralRestructuring", assert: (d) => assertRuralRestructuringInput(d, "implementation") },
+  ruralMaintenance: { folder: "ruralMaintenance", assert: (d) => assertRuralMaintenanceInput(d) },
+  mountainHazardReview: { folder: "mountainHazardReview", assert: (d) => assertMountainHazardReviewInput(d) },
 };
 
 exports.draftParagraphEdit = onCall(
@@ -9382,6 +9389,1165 @@ async function prepareLandscapeItem(rawInput) {
   };
 }
 
+// ════════════════════════════════════════════════════════════════════════
+// 산지관리(재해위험성 검토) — mountainHazardReview
+// ════════════════════════════════════════════════════════════════════════
+
+function assertMountainHazardReviewInput(data) {
+  const d = data || {};
+  const num = (v) => Math.max(0, Number(v) || 0);
+  const input = {
+    기초조사개소수: num(d.기초조사개소수),
+    실태조사개소수: num(d.실태조사개소수),
+    사면안정해석개소수: num(d.사면안정해석개소수),
+    토석류시뮬레이션개소수: num(d.토석류시뮬레이션개소수),
+    rates: d.rates ? d.rates : {},
+    조정항목: sanitizeAdjustments(d.조정항목),
+  };
+  if (input.기초조사개소수 <= 0) {
+    throw new HttpsError("invalid-argument", "기초조사가 필요한 재해위험조사표준지 개소수를 입력해주세요.");
+  }
+  return input;
+}
+
+async function runMountainHazardReviewCalculation(input) {
+  const db = admin.firestore();
+  const [rawCriteriaRows, wageByGrade] = await Promise.all([
+    mountainHazardReviewCalc.fetchCriteriaRows(db),
+    mountainHazardReviewCalc.fetchWageByGrade(db),
+  ]);
+  // filterApplicableRows는 여기서 딱 한 번만 호출한다 — 이 결과(criteriaRows)를 아래 전부(계산·
+  // 엑셀·정의 매칭)가 끝까지 재사용해야 "labor.rows[i] ↔ criteriaRows[i]" 자리 번호가 안 어긋난다.
+  const criteriaRows = mountainHazardReviewCalc.filterApplicableRows(rawCriteriaRows, input);
+  let criteriaResult = mountainHazardReviewCalc.computeCriteriaResult(criteriaRows, input);
+  let adjustmentNotes = [];
+  let ratiosByItem = {};
+  if (input.조정항목 && input.조정항목.length) {
+    const baseLabor = mountainHazardReviewCalc.computeLaborCost(criteriaResult, wageByGrade);
+    const applied = applyItemAdjustments(criteriaResult, baseLabor.rows, input.조정항목);
+    criteriaResult = applied.criteriaResult;
+    adjustmentNotes = applied.notes;
+    ratiosByItem = applied.ratiosByItem;
+  }
+  const labor = mountainHazardReviewCalc.computeLaborCost(criteriaResult, wageByGrade);
+  const statement = environmentCalc.computeStatement(labor.직접인건비, input.rates);
+  return { criteriaRows, wageByGrade, criteriaResult, labor, statement, adjustmentNotes, ratiosByItem };
+}
+
+exports.calculateMountainHazardReviewFee = onCall({ memory: "256MiB", timeoutSeconds: 30 }, async (request) => {
+  const uid = request.auth && request.auth.uid;
+  if (!uid) throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
+
+  const input = assertMountainHazardReviewInput(request.data);
+  const { criteriaRows, labor, statement, adjustmentNotes } = await runMountainHazardReviewCalculation(input);
+
+  const technicalRows = labor.rows
+    .map((r, i) => ({
+      업무구분: r.업무구분, 세부항목: r.세부항목, 단위: r.단위, grades: r.grades, 기간: r.기간, 계: r.계,
+      정의: criteriaRows[i] && criteriaRows[i].정의,
+      조정됨: !!r.조정됨, 조정사유: r.조정사유,
+    }))
+    .filter((r) => r.계 > 0 || r.조정됨);
+
+  return { technicalRows, 직접인건비: labor.직접인건비, statement, adjustmentNotes };
+});
+
+const MOUNTAIN_HAZARD_REVIEW_SECTOR_COL = 8; // 노임단가표 "기타"(농림분야 포함) 열
+const MOUNTAIN_HAZARD_REVIEW_FACTOR_SHEET = "6.보정계수·환산계수 산출";
+const MOUNTAIN_HAZARD_REVIEW_INSURANCE_SHEET = "9.엔지니어링공제비";
+
+async function buildMountainHazardReviewExcel({
+  용역명, 발주기관명, 과업대상지, 과업기간표시,
+  input, criteriaRows, wageByGrade, criteriaResult, labor, statement,
+  ratiosByItem = {},
+}) {
+  const ExcelJS = require("exceljs");
+
+  const corr = mountainHazardReviewCalc.surveyLevelCorrection(input);
+  const factorRows = criteriaRows.map((row, i) => {
+    const notes = [`환산계수 ${row.환산계수 || "없음"}`];
+    if (row.보정조사수준) notes.push(`조사수준 보정×${corr}`);
+    const entry = { 업무구분: `${row.업무구분} - ${row.세부항목}`, 적용배율: criteriaResult[i].적용배율, 비고: notes.join(" + ") };
+    mountainHazardReviewCalc.GRADES.forEach((g) => {
+      entry[`기준_${g}`] = row.grades[g] || "";
+      entry[`최종_${g}`] = criteriaResult[i].grades[g] || "";
+    });
+    return entry;
+  });
+
+  const 사업조건 = [
+    { 항목: "기초조사 개소수", 값: input.기초조사개소수 },
+    { 항목: "실태조사 개소수", 값: input.실태조사개소수 },
+    { 항목: "사면안정해석 개소수", 값: input.사면안정해석개소수 },
+    { 항목: "토석류시뮬레이션 개소수", 값: input.토석류시뮬레이션개소수 },
+  ].filter((r) => r.값 > 0);
+  const 적용계수 = [
+    { 항목: "조사수준 보정계수", 값: corr, 설명: "실태조사 수행여부 × 사면안정해석·토석류시뮬레이션 동시실시 여부" },
+  ];
+  const 과업별시작행 = excelLib.factorSheetTaskStartRow(사업조건.length, 적용계수.length);
+
+  const laborItems = criteriaRows.map((row, i) => ({
+    업무구분: `${row.업무구분} - ${row.세부항목}`,
+    단위: row.단위,
+    기간: labor.rows[i].기간 || 1,
+    counts: row.grades,
+    적용배율: adjustedFactorCell(`'${MOUNTAIN_HAZARD_REVIEW_FACTOR_SHEET}'!B${과업별시작행 + i}`, factorRows[i].적용배율, ratiosByItem[row.업무구분]),
+    조정됨: ratiosByItem[row.업무구분] != null,
+  }));
+  const { rows: mhrLaborRows, 직접인건비 } = excelLib.buildLaborRows(laborItems, mountainHazardReviewCalc.GRADES, wageByGrade, MOUNTAIN_HAZARD_REVIEW_SECTOR_COL);
+  const mhrMoneyCol = excelLib.gradeColLetter(mountainHazardReviewCalc.GRADES.length + 3);
+  const laborRange = `${mhrMoneyCol}3:${mhrMoneyCol}${2 + laborItems.length}`;
+
+  const { rates } = statement;
+  const byType = Object.fromEntries(statement.rows.map((r) => [r.공종, r.금액]));
+  const 직접경비 = rates.직접경비;
+  const 제경비 = byType["제경비"];
+  const 기술료 = byType["기술료"];
+  const 소계 = 직접인건비 + 직접경비 + 제경비 + 기술료;
+  const 손해공제비기본값 = byType["손해공제비"];
+  const 합계 = 소계 + 손해공제비기본값;
+  const 부가세 = byType["부가가치세"];
+  const 총용역비 = statement.도급예정액;
+
+  const today = new Date();
+  const 연도 = `${today.getFullYear()}년`;
+  const 작성연월 = `${today.getFullYear()}년 ${today.getMonth() + 1}월`;
+
+  const wb = new ExcelJS.Workbook();
+
+  excelLib.buildCoverPageSheet(wb.addWorksheet("1.설계표지"), { 연도, 용역명, 발주기관명 });
+
+  excelLib.buildSummarySheet(wb.addWorksheet("2.갑지"), {
+    용역명,
+    작성연월,
+    사업위치: 과업대상지,
+    사업개요: ["산지전용에 따른 재해위험성 검토의견서 작성(세부내역 7.경비·산출내역서 참조)"],
+    사업기간: 과업기간표시,
+    총용역비: excelLib.formulaCell("'3.총괄'!K22", 총용역비),
+    순용역비: excelLib.formulaCell("'3.총괄'!K18", 합계),
+    부가가치세: excelLib.formulaCell("'3.총괄'!K20", 부가세),
+    발주기관명,
+  });
+
+  excelLib.buildOverallSheet(wb.addWorksheet("3.총괄"), {
+    용역명,
+    rows: [
+      { label: "1. 직접인건비", 노무비: excelLib.formulaCell(`SUM('5.투입인원수 산정'!${laborRange})`, 직접인건비), 합계금액: excelLib.formulaCell("F4", 직접인건비) },
+      { label: "2. 직접경비", 경비금액: excelLib.formulaCell("'7.경비'!F6", 직접경비), 합계금액: excelLib.formulaCell("J6", 직접경비) },
+      { label: "3. 제경비", 합계금액: excelLib.formulaCell("K4*110/100", 제경비), 비고: `직접인건비×${rates.제경비율}%` },
+      { label: "4. 기술료", 합계금액: excelLib.formulaCell("(K4+K8)*20/100", 기술료), 비고: `(직접인건비+제경비)×${rates.기술료율}%` },
+      { label: "소   계", 합계금액: excelLib.formulaCell("SUM(K4:K10)", 소계), bold: true },
+      { label: "5. 손해배상공제료", 합계금액: excelLib.formulaCell(`'${MOUNTAIN_HAZARD_REVIEW_INSURANCE_SHEET}'!B5`, 손해공제비기본값), 비고: "엔지니어링공제조합 견적 반영" },
+      { label: "6. 절   사", 합계금액: 0, 비고: "미적용(정책 미정)" },
+      { label: "합   계", 합계금액: excelLib.formulaCell("SUM(K12:K16)", 합계), bold: true },
+      { label: "7. 부가가치세", 합계금액: excelLib.formulaCell("K18*10/100", 부가세), 비고: `합계×${rates.부가세율}%` },
+      { label: "총 용 역 비", 합계금액: excelLib.formulaCell("K18+K20", 총용역비), bold: true },
+    ],
+  });
+
+  const unitPriceItemDefs = criteriaResult.map((row, i) => ({
+    품목명: `${row.업무구분} ${row.세부항목}`,
+    기간: labor.rows[i].기간 || 1,
+    등급별: mountainHazardReviewCalc.GRADES.filter((g) => row.grades[g] > 0).map((g) => ({
+      등급: g,
+      인원: excelLib.formulaCell(laborSheetCellRef(mountainHazardReviewCalc.GRADES, g, i), row.grades[g]),
+    })),
+    조정됨: row.조정됨,
+  }));
+  excelLib.buildUnitPriceListSheet(wb.addWorksheet("4.일위대가"), {
+    items: excelLib.buildUnitPriceItems(unitPriceItemDefs, wageByGrade, MOUNTAIN_HAZARD_REVIEW_SECTOR_COL),
+  });
+
+  const laborSheet = wb.addWorksheet("5.투입인원수 산정");
+  excelLib.buildLaborEstimateSheet(laborSheet, { GRADES: mountainHazardReviewCalc.GRADES, rows: mhrLaborRows });
+  excelLib.embedReferenceImages(wb, laborSheet, {
+    buffers: readCriteriaImages("mountainHazardReview", "투입인원수_산정기준"),
+    startCol: nextFreeCol(laborSheet), row: 0, width: 420, height: 594,
+  });
+
+  const factorSheet = wb.addWorksheet(MOUNTAIN_HAZARD_REVIEW_FACTOR_SHEET);
+  const factorSheetResult = excelLib.buildFactorSheet(factorSheet, {
+    사업조건,
+    적용계수,
+    과업별적용: {
+      columns: [
+        { key: "업무구분", type: "name", header: "업 무 구 분" },
+        { key: "적용배율", type: "qty", header: "적용배율" },
+        { key: "비고", type: "note", header: "비 고" },
+        ...mountainHazardReviewCalc.GRADES.map((g) => ({ key: `기준_${g}`, type: "qty", header: `${g}\n(기준)` })),
+        ...mountainHazardReviewCalc.GRADES.map((g) => ({ key: `최종_${g}`, type: "qty", header: `${g}\n(최종)` })),
+      ],
+      rows: factorRows,
+    },
+  });
+  if (factorSheetResult.과업별시작행 !== 과업별시작행) {
+    throw new Error(`"5.투입인원수 산정"이 참조한 행(${과업별시작행})과 실제 "${MOUNTAIN_HAZARD_REVIEW_FACTOR_SHEET}" 레이아웃이 어긋났다.`);
+  }
+  excelLib.embedReferenceImages(wb, factorSheet, {
+    buffers: readCriteriaImages("mountainHazardReview", "환산계수_보정계수"),
+    startCol: nextFreeCol(factorSheet), row: 0, width: 420, height: 594,
+  });
+
+  excelLib.buildListSheet(wb.addWorksheet("7.경비"), {
+    title: "단   가   산   출   서",
+    columns: [
+      { key: "항목", type: "name", header: "항 목" },
+      { key: "산출내역", type: "spec", header: "산 출 내 역", width: 32 },
+      { key: "수량", type: "qty", header: "수 량" },
+      { key: "단위", type: "unit", header: "단 위" },
+      { key: "단가", type: "amount", header: "단 가" },
+      { key: "금액", type: "amount", header: "금 액" },
+    ],
+    rows: buildDirectExpenseRows(직접경비, ["제출도서 인쇄비", "현장조사 경비", "시료분석비"]),
+    totalColumns: ["금액"],
+  });
+
+  const wageTable = await environmentCalc.fetchWageTableRows(admin.firestore());
+  const wageSheet = wb.addWorksheet("8.노임단가");
+  excelLib.buildListSheet(wageSheet, {
+    title: "노   임   단   가",
+    columns: [
+      { key: "직종명", type: "name", header: "직 종 명", width: 14 },
+      ...["기계설비", "전기", "정보통신", "건설", "환경", "원자력", "기타"].map((f) => ({ key: f, type: "amount", header: f, width: 12 })),
+    ],
+    rows: wageTable,
+    totalColumns: [],
+  });
+  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 10, row: 0, width: 480, height: 679 });
+
+  excelLib.buildEngineeringInsuranceSheet(wb.addWorksheet(MOUNTAIN_HAZARD_REVIEW_INSURANCE_SHEET), { 견적액: 손해공제비기본값 });
+
+  wb.eachSheet((ws) => excelLib.applyCleanPrintFrame(ws));
+
+  return Buffer.from(await wb.xlsx.writeBuffer());
+}
+
+async function buildMountainHazardReviewDirective({ 용역명, 발주기관명, 과업대상지, 과업기간표시, input, 추가요구사항, 문단수정 }) {
+  const templatePath = path.join(__dirname, "serviceBlueprint", "mountainHazardReview", "templates", "directive.hwpx");
+  const zip = await JSZip.loadAsync(fs.readFileSync(templatePath));
+  const sectionNames = Object.keys(zip.files).filter((n) => /^Contents\/section\d+\.xml$/i.test(n));
+
+  const today = new Date().toISOString().slice(0, 10);
+  const valueByToken = {
+    "용역명": 용역명,
+    "날짜": today,
+    "발주기관명": 발주기관명,
+    "과업대상지": 과업대상지,
+    "과업기간": 과업기간표시,
+  };
+
+  for (const name of sectionNames) {
+    let xml = await zip.file(name).async("string");
+    xml = applyParagraphEdits(xml, 문단수정);
+    xml = applyGenericExtraClauses(xml, 추가요구사항);
+    xml = xml.replace(/\{\{([^}]+)\}\}/g, (m, token) => {
+      const value = valueByToken[token.trim()];
+      return value != null ? escapeXml(value) : m;
+    });
+    zip.file(name, xml);
+  }
+
+  return zip.generateAsync({ type: "nodebuffer" });
+}
+
+exports.generateMountainHazardReviewDocuments = onCall({ memory: "512MiB", timeoutSeconds: 60 }, async (request) => {
+  const uid = request.auth && request.auth.uid;
+  if (!uid) throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
+
+  const data = request.data || {};
+  const 용역명 = String(data.용역명 || "").trim();
+  const 발주기관명 = String(data.발주기관명 || "").trim();
+  const 과업대상지 = String(data.과업대상지 || "").trim();
+  const 과업기간일수 = Number(data.과업기간일수);
+  if (!용역명 || !발주기관명 || !과업대상지) {
+    throw new HttpsError("invalid-argument", "용역명·발주기관명·과업대상지를 모두 입력해주세요.");
+  }
+  if (!Number.isFinite(과업기간일수) || 과업기간일수 <= 0) {
+    throw new HttpsError("invalid-argument", "과업기간(일수)을 올바르게 입력해주세요.");
+  }
+
+  const input = assertMountainHazardReviewInput(data);
+  const { criteriaRows, wageByGrade, criteriaResult, labor, statement, ratiosByItem } = await runMountainHazardReviewCalculation(input);
+  await consumeGeneration(uid);
+
+  const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
+
+  const 추가요구사항 = sanitizeExtraClauses(data.추가요구사항);
+  const 문단수정 = sanitizeParagraphEdits(data.문단수정);
+  const [xlsxBuf, hwpxBuf] = await Promise.all([
+    buildMountainHazardReviewExcel({ 용역명, 발주기관명, 과업대상지, 과업기간표시, input, criteriaRows, wageByGrade, criteriaResult, labor, statement, ratiosByItem }),
+    buildMountainHazardReviewDirective({ 추가요구사항, 문단수정, 용역명, 발주기관명, 과업대상지, 과업기간표시, input }),
+  ]);
+
+  return {
+    fileBaseName: 용역명,
+    도급예정액: statement.도급예정액,
+    statement,
+    xlsxBase64: xlsxBuf.toString("base64"),
+    hwpxBase64: hwpxBuf.toString("base64"),
+  };
+});
+
+exports.previewMountainHazardReviewDirective = onCall({ memory: "256MiB", timeoutSeconds: 30 }, async (request) => {
+  const uid = request.auth && request.auth.uid;
+  if (!uid) throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
+
+  const data = request.data || {};
+  const 용역명 = String(data.용역명 || "").trim();
+  const 발주기관명 = String(data.발주기관명 || "").trim();
+  const 과업대상지 = String(data.과업대상지 || "").trim();
+  const 과업기간일수 = Number(data.과업기간일수);
+  if (!용역명 || !발주기관명 || !과업대상지) {
+    throw new HttpsError("invalid-argument", "용역명·발주기관명·과업대상지를 모두 입력해주세요.");
+  }
+  if (!Number.isFinite(과업기간일수) || 과업기간일수 <= 0) {
+    throw new HttpsError("invalid-argument", "과업기간(일수)을 올바르게 입력해주세요.");
+  }
+
+  const input = assertMountainHazardReviewInput(data);
+  const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
+
+  const 추가요구사항 = sanitizeExtraClauses(data.추가요구사항);
+  const 문단수정 = sanitizeParagraphEdits(data.문단수정);
+  const hwpxBuf = await buildMountainHazardReviewDirective({ 추가요구사항, 문단수정, 용역명, 발주기관명, 과업대상지, 과업기간표시, input });
+  return { previewText: await extractReadableText(hwpxBuf) };
+});
+
+async function prepareMountainHazardReviewItem(rawInput) {
+  const input = assertMountainHazardReviewInput(rawInput);
+  const { criteriaRows, wageByGrade, criteriaResult, labor } = await runMountainHazardReviewCalculation(input);
+  const rows = criteriaRows.map((row, i) => ({
+    업무구분: `${row.업무구분} - ${row.세부항목}`,
+    단위: row.단위,
+    기간: labor.rows[i].기간 || 1,
+    기준grades: row.grades,
+    grades: criteriaResult[i].grades,
+    적용배율: criteriaResult[i].적용배율,
+    비고: `환산계수${row.환산계수 || "없음"}`,
+  }));
+  const unitPriceItemDefs = criteriaResult.map((row, i) => ({
+    품목명: `${row.업무구분} ${row.세부항목}`,
+    기간: labor.rows[i].기간 || 1,
+    등급별: mountainHazardReviewCalc.GRADES.filter((g) => row.grades[g] > 0).map((g) => ({ 등급: g, 인원: row.grades[g] })),
+    조정됨: row.조정됨,
+  }));
+  return {
+    key: "mountainHazardReview", label: "산지관리(재해위험성 검토)",
+    GRADES: mountainHazardReviewCalc.GRADES, SECTOR_COL: MOUNTAIN_HAZARD_REVIEW_SECTOR_COL, wageKeyByGrade: {}, wageByGrade,
+    rows,
+    사업조건: [
+      { 항목: "기초조사 개소수", 값: input.기초조사개소수 },
+      { 항목: "실태조사 개소수", 값: input.실태조사개소수 },
+      { 항목: "사면안정해석 개소수", 값: input.사면안정해석개소수 },
+      { 항목: "토석류시뮬레이션 개소수", 값: input.토석류시뮬레이션개소수 },
+    ].filter((r) => r.값 > 0),
+    적용계수: [{ 항목: "조사수준 보정계수", 값: mountainHazardReviewCalc.surveyLevelCorrection(input) }],
+    unitPriceItemDefs,
+    직접인건비: labor.직접인건비,
+    직접경비: (input.rates && input.rates.직접경비) ?? 3000000,
+    설명: "산지전용허가(660㎡~5천㎡ 미만) 또는 산지태양광 설치 시 제출하는 재해위험성 검토의견서 작성 용역",
+    referenceImages: { basketFolder: "mountainHazardReview", variant: null },
+  };
+}
+// ════════════════════════════════════════════════════════════════════════
+// 농촌공간정비사업 — ruralMaintenance
+// ════════════════════════════════════════════════════════════════════════
+
+function assertRuralMaintenanceInput(data) {
+  const d = data || {};
+  const num = (v) => Math.max(0, Number(v) || 0);
+  const input = {
+    정비지구면적: num(d.정비지구면적),
+    이전지구면적: num(d.이전지구면적),
+    기술협의횟수: num(d.기술협의횟수),
+    정비대상시설수: num(d.정비대상시설수),
+    마을수: num(d.마을수),
+    인구수: num(d.인구수),
+    rates: d.rates ? d.rates : {},
+    조정항목: sanitizeAdjustments(d.조정항목),
+  };
+  if (input.정비지구면적 <= 0) {
+    throw new HttpsError("invalid-argument", "정비지구 면적(㎡)을 입력해주세요.");
+  }
+  return input;
+}
+
+async function runRuralMaintenanceCalculation(input) {
+  const db = admin.firestore();
+  const [rawCriteriaRows, wageByGrade] = await Promise.all([
+    ruralMaintenanceCalc.fetchCriteriaRows(db),
+    ruralMaintenanceCalc.fetchWageByGrade(db),
+  ]);
+  // "이전지구" 조건부 품목(10개) 필터링은 여기 한 곳에서만 한다 — criteriaRows를 이후 전부가
+  // 그대로 재사용해야 자리 번호가 안 어긋난다(2026-12-25, 바구니빌더 테스트 중 확정한 규칙).
+  const criteriaRows = ruralMaintenanceCalc.filterApplicableRows(rawCriteriaRows, input);
+  let criteriaResult = ruralMaintenanceCalc.computeCriteriaResult(criteriaRows, input);
+  let adjustmentNotes = [];
+  let ratiosByItem = {};
+  if (input.조정항목 && input.조정항목.length) {
+    const baseLabor = ruralMaintenanceCalc.computeLaborCost(criteriaResult, wageByGrade);
+    const applied = applyItemAdjustments(criteriaResult, baseLabor.rows, input.조정항목);
+    criteriaResult = applied.criteriaResult;
+    adjustmentNotes = applied.notes;
+    ratiosByItem = applied.ratiosByItem;
+  }
+  const labor = ruralMaintenanceCalc.computeLaborCost(criteriaResult, wageByGrade);
+  const statement = environmentCalc.computeStatement(labor.직접인건비, input.rates);
+  return { criteriaRows, wageByGrade, criteriaResult, labor, statement, adjustmentNotes, ratiosByItem };
+}
+
+exports.calculateRuralMaintenanceFee = onCall({ memory: "256MiB", timeoutSeconds: 30 }, async (request) => {
+  const uid = request.auth && request.auth.uid;
+  if (!uid) throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
+
+  const input = assertRuralMaintenanceInput(request.data);
+  const { criteriaRows, labor, statement, adjustmentNotes } = await runRuralMaintenanceCalculation(input);
+
+  const technicalRows = labor.rows
+    .map((r, i) => ({
+      업무구분: r.업무구분, 세부항목: r.세부항목, 단위: r.단위, grades: r.grades, 기간: r.기간, 계: r.계,
+      정의: criteriaRows[i] && criteriaRows[i].정의,
+      조정됨: !!r.조정됨, 조정사유: r.조정사유,
+    }))
+    .filter((r) => r.계 > 0 || r.조정됨);
+
+  return { technicalRows, 직접인건비: labor.직접인건비, statement, adjustmentNotes };
+});
+
+const RURAL_MAINTENANCE_SECTOR_COL = 8; // 노임단가표 "기타"(농림분야 포함) 열
+const RURAL_MAINTENANCE_FACTOR_SHEET = "6.보정계수·환산계수 산출";
+const RURAL_MAINTENANCE_INSURANCE_SHEET = "9.엔지니어링공제비";
+
+async function buildRuralMaintenanceExcel({
+  용역명, 발주기관명, 과업대상지, 과업기간표시,
+  input, criteriaRows, wageByGrade, criteriaResult, labor, statement,
+  ratiosByItem = {},
+}) {
+  const ExcelJS = require("exceljs");
+
+  const corr = ruralMaintenanceCalc.computeCorrectionFactors(input);
+  const factorRows = criteriaRows.map((row, i) => {
+    const notes = [`환산계수 ${row.환산계수 || "없음"}`];
+    if (row.보정시설수) notes.push(`시설수 보정×${corr.보정시설수}`);
+    if (row.보정마을수) notes.push(`마을수 보정×${corr.보정마을수}`);
+    if (row.보정인구수) notes.push(`인구수 보정×${corr.보정인구수}`);
+    const entry = { 업무구분: `${row.업무구분} - ${row.세부항목}`, 적용배율: criteriaResult[i].적용배율, 비고: notes.join(" + ") };
+    ruralMaintenanceCalc.GRADES.forEach((g) => {
+      entry[`기준_${g}`] = row.grades[g] || "";
+      entry[`최종_${g}`] = criteriaResult[i].grades[g] || "";
+    });
+    return entry;
+  });
+
+  const 사업조건 = [
+    { 항목: "정비지구 면적", 값: `${input.정비지구면적.toLocaleString("ko-KR")}㎡` },
+    input.이전지구면적 > 0 ? { 항목: "이전지구 면적", 값: `${input.이전지구면적.toLocaleString("ko-KR")}㎡` } : null,
+    { 항목: "기술협의 횟수", 값: `${input.기술협의횟수}회` },
+    { 항목: "정비대상 시설수", 값: `${input.정비대상시설수}개` },
+    { 항목: "마을수", 값: `${input.마을수}개` },
+    { 항목: "인구수", 값: `${input.인구수}명` },
+  ].filter(Boolean);
+  const 적용계수 = [
+    { 항목: "보정계수(정비대상시설수)", 값: corr.보정시설수 },
+    { 항목: "보정계수(마을수)", 값: corr.보정마을수 },
+    { 항목: "보정계수(인구수)", 값: corr.보정인구수 },
+  ];
+  const 과업별시작행 = excelLib.factorSheetTaskStartRow(사업조건.length, 적용계수.length);
+
+  const laborItems = criteriaRows.map((row, i) => ({
+    업무구분: `${row.업무구분} - ${row.세부항목}`,
+    단위: row.단위,
+    기간: labor.rows[i].기간 || 1,
+    counts: row.grades,
+    적용배율: adjustedFactorCell(`'${RURAL_MAINTENANCE_FACTOR_SHEET}'!B${과업별시작행 + i}`, factorRows[i].적용배율, ratiosByItem[row.업무구분]),
+    조정됨: ratiosByItem[row.업무구분] != null,
+  }));
+  const { rows: rmLaborRows, 직접인건비 } = excelLib.buildLaborRows(laborItems, ruralMaintenanceCalc.GRADES, wageByGrade, RURAL_MAINTENANCE_SECTOR_COL);
+  const rmMoneyCol = excelLib.gradeColLetter(ruralMaintenanceCalc.GRADES.length + 3);
+  const laborRange = `${rmMoneyCol}3:${rmMoneyCol}${2 + laborItems.length}`;
+
+  const { rates } = statement;
+  const byType = Object.fromEntries(statement.rows.map((r) => [r.공종, r.금액]));
+  const 직접경비 = rates.직접경비;
+  const 제경비 = byType["제경비"];
+  const 기술료 = byType["기술료"];
+  const 소계 = 직접인건비 + 직접경비 + 제경비 + 기술료;
+  const 손해공제비기본값 = byType["손해공제비"];
+  const 합계 = 소계 + 손해공제비기본값;
+  const 부가세 = byType["부가가치세"];
+  const 총용역비 = statement.도급예정액;
+
+  const today = new Date();
+  const 연도 = `${today.getFullYear()}년`;
+  const 작성연월 = `${today.getFullYear()}년 ${today.getMonth() + 1}월`;
+
+  const wb = new ExcelJS.Workbook();
+
+  excelLib.buildCoverPageSheet(wb.addWorksheet("1.설계표지"), { 연도, 용역명, 발주기관명 });
+
+  excelLib.buildSummarySheet(wb.addWorksheet("2.갑지"), {
+    용역명,
+    작성연월,
+    사업위치: 과업대상지,
+    사업개요: ["농촌공간정비사업 기본계획 수립(세부내역 7.경비·산출내역서 참조)"],
+    사업기간: 과업기간표시,
+    총용역비: excelLib.formulaCell("'3.총괄'!K22", 총용역비),
+    순용역비: excelLib.formulaCell("'3.총괄'!K18", 합계),
+    부가가치세: excelLib.formulaCell("'3.총괄'!K20", 부가세),
+    발주기관명,
+  });
+
+  excelLib.buildOverallSheet(wb.addWorksheet("3.총괄"), {
+    용역명,
+    rows: [
+      { label: "1. 직접인건비", 노무비: excelLib.formulaCell(`SUM('5.투입인원수 산정'!${laborRange})`, 직접인건비), 합계금액: excelLib.formulaCell("F4", 직접인건비) },
+      { label: "2. 직접경비", 경비금액: excelLib.formulaCell("'7.경비'!F6", 직접경비), 합계금액: excelLib.formulaCell("J6", 직접경비) },
+      { label: "3. 제경비", 합계금액: excelLib.formulaCell("K4*110/100", 제경비), 비고: `직접인건비×${rates.제경비율}%` },
+      { label: "4. 기술료", 합계금액: excelLib.formulaCell("(K4+K8)*20/100", 기술료), 비고: `(직접인건비+제경비)×${rates.기술료율}%` },
+      { label: "소   계", 합계금액: excelLib.formulaCell("SUM(K4:K10)", 소계), bold: true },
+      { label: "5. 손해배상공제료", 합계금액: excelLib.formulaCell(`'${RURAL_MAINTENANCE_INSURANCE_SHEET}'!B5`, 손해공제비기본값), 비고: "엔지니어링공제조합 견적 반영" },
+      { label: "6. 절   사", 합계금액: 0, 비고: "미적용(정책 미정)" },
+      { label: "합   계", 합계금액: excelLib.formulaCell("SUM(K12:K16)", 합계), bold: true },
+      { label: "7. 부가가치세", 합계금액: excelLib.formulaCell("K18*10/100", 부가세), 비고: `합계×${rates.부가세율}%` },
+      { label: "총 용 역 비", 합계금액: excelLib.formulaCell("K18+K20", 총용역비), bold: true },
+    ],
+  });
+
+  const unitPriceItemDefs = criteriaResult.map((row, i) => ({
+    품목명: `${row.업무구분} ${row.세부항목}`,
+    기간: labor.rows[i].기간 || 1,
+    등급별: ruralMaintenanceCalc.GRADES.filter((g) => row.grades[g] > 0).map((g) => ({
+      등급: g,
+      인원: excelLib.formulaCell(laborSheetCellRef(ruralMaintenanceCalc.GRADES, g, i), row.grades[g]),
+    })),
+    조정됨: row.조정됨,
+  }));
+  excelLib.buildUnitPriceListSheet(wb.addWorksheet("4.일위대가"), {
+    items: excelLib.buildUnitPriceItems(unitPriceItemDefs, wageByGrade, RURAL_MAINTENANCE_SECTOR_COL),
+  });
+
+  const laborSheet = wb.addWorksheet("5.투입인원수 산정");
+  excelLib.buildLaborEstimateSheet(laborSheet, { GRADES: ruralMaintenanceCalc.GRADES, rows: rmLaborRows });
+  excelLib.embedReferenceImages(wb, laborSheet, {
+    buffers: readCriteriaImages("ruralMaintenance", "투입인원수_산정기준"),
+    startCol: nextFreeCol(laborSheet), row: 0, width: 420, height: 594,
+  });
+
+  const factorSheet = wb.addWorksheet(RURAL_MAINTENANCE_FACTOR_SHEET);
+  const factorSheetResult = excelLib.buildFactorSheet(factorSheet, {
+    사업조건,
+    적용계수,
+    과업별적용: {
+      columns: [
+        { key: "업무구분", type: "name", header: "업 무 구 분" },
+        { key: "적용배율", type: "qty", header: "적용배율" },
+        { key: "비고", type: "note", header: "비 고" },
+        ...ruralMaintenanceCalc.GRADES.map((g) => ({ key: `기준_${g}`, type: "qty", header: `${g}\n(기준)` })),
+        ...ruralMaintenanceCalc.GRADES.map((g) => ({ key: `최종_${g}`, type: "qty", header: `${g}\n(최종)` })),
+      ],
+      rows: factorRows,
+    },
+  });
+  if (factorSheetResult.과업별시작행 !== 과업별시작행) {
+    throw new Error(`"5.투입인원수 산정"이 참조한 행(${과업별시작행})과 실제 "${RURAL_MAINTENANCE_FACTOR_SHEET}" 레이아웃이 어긋났다.`);
+  }
+  excelLib.embedReferenceImages(wb, factorSheet, {
+    buffers: readCriteriaImages("ruralMaintenance", "환산계수_보정계수"),
+    startCol: nextFreeCol(factorSheet), row: 0, width: 420, height: 594,
+  });
+
+  excelLib.buildListSheet(wb.addWorksheet("7.경비"), {
+    title: "단   가   산   출   서",
+    columns: [
+      { key: "항목", type: "name", header: "항 목" },
+      { key: "산출내역", type: "spec", header: "산 출 내 역", width: 32 },
+      { key: "수량", type: "qty", header: "수 량" },
+      { key: "단위", type: "unit", header: "단 위" },
+      { key: "단가", type: "amount", header: "단 가" },
+      { key: "금액", type: "amount", header: "금 액" },
+    ],
+    rows: buildDirectExpenseRows(직접경비, ["제출도서 인쇄비", "주민설명회 운영비", "현장조사 경비"]),
+    totalColumns: ["금액"],
+  });
+
+  const wageTable = await environmentCalc.fetchWageTableRows(admin.firestore());
+  const wageSheet = wb.addWorksheet("8.노임단가");
+  excelLib.buildListSheet(wageSheet, {
+    title: "노   임   단   가",
+    columns: [
+      { key: "직종명", type: "name", header: "직 종 명", width: 14 },
+      ...["기계설비", "전기", "정보통신", "건설", "환경", "원자력", "기타"].map((f) => ({ key: f, type: "amount", header: f, width: 12 })),
+    ],
+    rows: wageTable,
+    totalColumns: [],
+  });
+  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 10, row: 0, width: 480, height: 679 });
+
+  excelLib.buildEngineeringInsuranceSheet(wb.addWorksheet(RURAL_MAINTENANCE_INSURANCE_SHEET), { 견적액: 손해공제비기본값 });
+
+  wb.eachSheet((ws) => excelLib.applyCleanPrintFrame(ws));
+
+  return Buffer.from(await wb.xlsx.writeBuffer());
+}
+
+async function buildRuralMaintenanceDirective({ 용역명, 발주기관명, 과업대상지, 과업기간표시, input, 추가요구사항, 문단수정 }) {
+  const templatePath = path.join(__dirname, "serviceBlueprint", "ruralMaintenance", "templates", "directive.hwpx");
+  const zip = await JSZip.loadAsync(fs.readFileSync(templatePath));
+  const sectionNames = Object.keys(zip.files).filter((n) => /^Contents\/section\d+\.xml$/i.test(n));
+
+  const today = new Date().toISOString().slice(0, 10);
+  const valueByToken = {
+    "용역명": 용역명,
+    "날짜": today,
+    "발주기관명": 발주기관명,
+    "과업대상지": 과업대상지,
+    "과업기간": 과업기간표시,
+  };
+
+  for (const name of sectionNames) {
+    let xml = await zip.file(name).async("string");
+    xml = applyParagraphEdits(xml, 문단수정);
+    xml = applyGenericExtraClauses(xml, 추가요구사항);
+    xml = xml.replace(/\{\{([^}]+)\}\}/g, (m, token) => {
+      const value = valueByToken[token.trim()];
+      return value != null ? escapeXml(value) : m;
+    });
+    zip.file(name, xml);
+  }
+
+  return zip.generateAsync({ type: "nodebuffer" });
+}
+
+exports.generateRuralMaintenanceDocuments = onCall({ memory: "512MiB", timeoutSeconds: 60 }, async (request) => {
+  const uid = request.auth && request.auth.uid;
+  if (!uid) throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
+
+  const data = request.data || {};
+  const 용역명 = String(data.용역명 || "").trim();
+  const 발주기관명 = String(data.발주기관명 || "").trim();
+  const 과업대상지 = String(data.과업대상지 || "").trim();
+  const 과업기간일수 = Number(data.과업기간일수);
+  if (!용역명 || !발주기관명 || !과업대상지) {
+    throw new HttpsError("invalid-argument", "용역명·발주기관명·과업대상지를 모두 입력해주세요.");
+  }
+  if (!Number.isFinite(과업기간일수) || 과업기간일수 <= 0) {
+    throw new HttpsError("invalid-argument", "과업기간(일수)을 올바르게 입력해주세요.");
+  }
+
+  const input = assertRuralMaintenanceInput(data);
+  const { criteriaRows, wageByGrade, criteriaResult, labor, statement, ratiosByItem } = await runRuralMaintenanceCalculation(input);
+  await consumeGeneration(uid);
+
+  const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
+
+  const 추가요구사항 = sanitizeExtraClauses(data.추가요구사항);
+  const 문단수정 = sanitizeParagraphEdits(data.문단수정);
+  const [xlsxBuf, hwpxBuf] = await Promise.all([
+    buildRuralMaintenanceExcel({ 용역명, 발주기관명, 과업대상지, 과업기간표시, input, criteriaRows, wageByGrade, criteriaResult, labor, statement, ratiosByItem }),
+    buildRuralMaintenanceDirective({ 추가요구사항, 문단수정, 용역명, 발주기관명, 과업대상지, 과업기간표시, input }),
+  ]);
+
+  return {
+    fileBaseName: 용역명,
+    도급예정액: statement.도급예정액,
+    statement,
+    xlsxBase64: xlsxBuf.toString("base64"),
+    hwpxBase64: hwpxBuf.toString("base64"),
+  };
+});
+
+exports.previewRuralMaintenanceDirective = onCall({ memory: "256MiB", timeoutSeconds: 30 }, async (request) => {
+  const uid = request.auth && request.auth.uid;
+  if (!uid) throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
+
+  const data = request.data || {};
+  const 용역명 = String(data.용역명 || "").trim();
+  const 발주기관명 = String(data.발주기관명 || "").trim();
+  const 과업대상지 = String(data.과업대상지 || "").trim();
+  const 과업기간일수 = Number(data.과업기간일수);
+  if (!용역명 || !발주기관명 || !과업대상지) {
+    throw new HttpsError("invalid-argument", "용역명·발주기관명·과업대상지를 모두 입력해주세요.");
+  }
+  if (!Number.isFinite(과업기간일수) || 과업기간일수 <= 0) {
+    throw new HttpsError("invalid-argument", "과업기간(일수)을 올바르게 입력해주세요.");
+  }
+
+  const input = assertRuralMaintenanceInput(data);
+  const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
+
+  const 추가요구사항 = sanitizeExtraClauses(data.추가요구사항);
+  const 문단수정 = sanitizeParagraphEdits(data.문단수정);
+  const hwpxBuf = await buildRuralMaintenanceDirective({ 추가요구사항, 문단수정, 용역명, 발주기관명, 과업대상지, 과업기간표시, input });
+  return { previewText: await extractReadableText(hwpxBuf) };
+});
+
+async function prepareRuralMaintenanceItem(rawInput) {
+  const input = assertRuralMaintenanceInput(rawInput);
+  const { criteriaRows, wageByGrade, criteriaResult, labor } = await runRuralMaintenanceCalculation(input);
+  const corr = ruralMaintenanceCalc.computeCorrectionFactors(input);
+  const rows = criteriaRows.map((row, i) => ({
+    업무구분: `${row.업무구분} - ${row.세부항목}`,
+    단위: row.단위,
+    기간: labor.rows[i].기간 || 1,
+    기준grades: row.grades,
+    grades: criteriaResult[i].grades,
+    적용배율: criteriaResult[i].적용배율,
+    비고: `환산계수${row.환산계수 || "없음"}`,
+  }));
+  const unitPriceItemDefs = criteriaResult.map((row, i) => ({
+    품목명: `${row.업무구분} ${row.세부항목}`,
+    기간: labor.rows[i].기간 || 1,
+    등급별: ruralMaintenanceCalc.GRADES.filter((g) => row.grades[g] > 0).map((g) => ({ 등급: g, 인원: row.grades[g] })),
+    조정됨: row.조정됨,
+  }));
+  return {
+    key: "ruralMaintenance", label: "농촌공간정비사업",
+    GRADES: ruralMaintenanceCalc.GRADES, SECTOR_COL: RURAL_MAINTENANCE_SECTOR_COL, wageKeyByGrade: {}, wageByGrade,
+    rows,
+    사업조건: [
+      { 항목: "정비지구 면적", 값: `${input.정비지구면적.toLocaleString("ko-KR")}㎡` },
+      input.이전지구면적 > 0 ? { 항목: "이전지구 면적", 값: `${input.이전지구면적.toLocaleString("ko-KR")}㎡` } : null,
+    ].filter(Boolean),
+    적용계수: [
+      { 항목: "보정계수(정비대상시설수)", 값: corr.보정시설수 },
+      { 항목: "보정계수(마을수)", 값: corr.보정마을수 },
+      { 항목: "보정계수(인구수)", 값: corr.보정인구수 },
+    ],
+    unitPriceItemDefs,
+    직접인건비: labor.직접인건비,
+    직접경비: (input.rates && input.rates.직접경비) ?? 5000000,
+    설명: "낡거나 혐오시설을 정비하거나 다른 부지로 이전하는 농촌공간정비사업 기본계획 수립 용역",
+    referenceImages: { basketFolder: "ruralMaintenance", variant: null },
+  };
+}
+// ════════════════════════════════════════════════════════════════════════
+// 농촌공간 재구조화 및 재생 — ruralRestructuring (기본계획/시행계획 "별도 품" 2개로 등록)
+//
+// 사용자 결정(2026-12-25): 기본계획과 시행계획은 dam/waterworks처럼 한 품목 안에서 "단계"
+// 질문으로 고르게 하지 않고, 처음부터 완전히 별도의 품목(SERVICES 키 2개)으로 카탈로그에
+// 등록한다 — 두 계획이 서로 다른 발주 단위라 같은 품목의 "단계"로 묶는 게 부적절하다는 판단.
+// 둘 다 필요한 사용자는 기존 복합생성(품목 최대 3개 묶음) 기능으로 두 품목을 각각 골라 묶으면
+// 된다(COMBINED_ADAPTERS에 ruralRestructuringBasic/ruralRestructuringImplementation 둘 다 등록).
+// ════════════════════════════════════════════════════════════════════════
+
+const RURAL_RESTRUCTURING_SECTOR_COL = 8; // 노임단가표 "기타"(농림분야 포함) 열
+const RURAL_RESTRUCTURING_FACTOR_SHEET = "6.보정계수·환산계수 산출";
+const RURAL_RESTRUCTURING_INSURANCE_SHEET = "9.엔지니어링공제비";
+const RURAL_RESTRUCTURING_VARIANT_LABEL = { basic: "기본계획", implementation: "시행계획" };
+
+function assertRuralRestructuringInput(data, variant) {
+  const d = data || {};
+  const num = (v) => Math.max(0, Number(v) || 0);
+  const common = { rates: d.rates ? d.rates : {}, 조정항목: sanitizeAdjustments(d.조정항목), variant };
+
+  if (variant === "basic") {
+    const input = {
+      ...common,
+      대상지역면적: num(d.대상지역면적),
+      읍면개소수: num(d.읍면개소수),
+      주민공람공청회횟수: num(d.주민공람공청회횟수),
+      관계기관협의횟수: num(d.관계기관협의횟수),
+      의회의견청취횟수: num(d.의회의견청취횟수),
+      위원회자문심의지원횟수: num(d.위원회자문심의지원횟수),
+      인구: num(d.인구),
+    };
+    if (input.대상지역면적 <= 0) {
+      throw new HttpsError("invalid-argument", "대상지역 면적(㎢)을 입력해주세요.");
+    }
+    return input;
+  }
+
+  const input = {
+    ...common,
+    후보개소수: num(d.후보개소수),
+    지정개소수: num(d.지정개소수),
+    계획면적: num(d.계획면적),
+    읍면개소수: num(d.읍면개소수),
+    주민공람공청회횟수: num(d.주민공람공청회횟수),
+    관계기관협의횟수: num(d.관계기관협의횟수),
+    의회의견청취횟수: num(d.의회의견청취횟수),
+    위원회자문심의지원횟수: num(d.위원회자문심의지원횟수),
+  };
+  if (input.계획면적 <= 0) {
+    throw new HttpsError("invalid-argument", "계획 면적(㎡)을 입력해주세요.");
+  }
+  return input;
+}
+
+async function runRuralRestructuringCalculation(variant, input) {
+  const db = admin.firestore();
+  const [criteriaRows, wageByGrade] = await Promise.all([
+    ruralRestructuringCalc.fetchCriteriaRows(db, variant),
+    ruralRestructuringCalc.fetchWageByGrade(db),
+  ]);
+  let criteriaResult = ruralRestructuringCalc.computeCriteriaResult(variant, criteriaRows, input);
+  let adjustmentNotes = [];
+  let ratiosByItem = {};
+  if (input.조정항목 && input.조정항목.length) {
+    const baseLabor = ruralRestructuringCalc.computeLaborCost(criteriaResult, wageByGrade);
+    const applied = applyItemAdjustments(criteriaResult, baseLabor.rows, input.조정항목);
+    criteriaResult = applied.criteriaResult;
+    adjustmentNotes = applied.notes;
+    ratiosByItem = applied.ratiosByItem;
+  }
+  const labor = ruralRestructuringCalc.computeLaborCost(criteriaResult, wageByGrade);
+  const statement = environmentCalc.computeStatement(labor.직접인건비, input.rates);
+  return { criteriaRows, wageByGrade, criteriaResult, labor, statement, adjustmentNotes, ratiosByItem };
+}
+
+function ruralRestructuringTechnicalRows(labor, criteriaRows) {
+  return labor.rows
+    .map((r, i) => ({
+      업무구분: r.업무구분, 세부항목: r.세부항목, 단위: r.단위, grades: r.grades, 기간: r.기간, 계: r.계,
+      정의: criteriaRows[i] && criteriaRows[i].정의,
+      조정됨: !!r.조정됨, 조정사유: r.조정사유,
+    }))
+    .filter((r) => r.계 > 0 || r.조정됨);
+}
+
+function ruralRestructuringFactorRows(variant, criteriaRows, criteriaResult, corr) {
+  return criteriaRows.map((row, i) => {
+    const notes = [`환산계수 ${row.환산계수 || "없음"}`];
+    if (variant === "basic") {
+      if (row.보정읍면) notes.push(`읍면 보정×${corr.보정읍면}`);
+      if (row.보정인구밀도) notes.push(`인구밀도 보정×${corr.보정인구밀도}`);
+    }
+    const entry = { 업무구분: `${row.업무구분} - ${row.세부항목}`, 적용배율: criteriaResult[i].적용배율, 비고: notes.join(" + ") };
+    ruralRestructuringCalc.GRADES.forEach((g) => {
+      entry[`기준_${g}`] = row.grades[g] || "";
+      entry[`최종_${g}`] = criteriaResult[i].grades[g] || "";
+    });
+    return entry;
+  });
+}
+
+async function buildRuralRestructuringExcel(variant, {
+  용역명, 발주기관명, 과업대상지, 과업기간표시,
+  input, criteriaRows, wageByGrade, criteriaResult, labor, statement,
+  ratiosByItem = {},
+}) {
+  const ExcelJS = require("exceljs");
+
+  const corr = variant === "basic" ? ruralRestructuringCalc.computeBasicCorrectionFactors(input) : null;
+  const factorRows = ruralRestructuringFactorRows(variant, criteriaRows, criteriaResult, corr);
+
+  const 사업조건 = variant === "basic"
+    ? [
+        { 항목: "대상지역 면적", 값: `${input.대상지역면적.toLocaleString("ko-KR")}㎢` },
+        { 항목: "읍ㆍ면 개소수", 값: `${input.읍면개소수}개` },
+        { 항목: "인구", 값: `${input.인구.toLocaleString("ko-KR")}명` },
+        { 항목: "주민공람ㆍ공청회 횟수", 값: `${input.주민공람공청회횟수}회` },
+        { 항목: "관계기관 협의 횟수", 값: `${input.관계기관협의횟수}회` },
+        { 항목: "의회의견 청취 횟수", 값: `${input.의회의견청취횟수}회` },
+        { 항목: "위원회 자문ㆍ심의 지원 횟수", 값: `${input.위원회자문심의지원횟수}회` },
+      ]
+    : [
+        { 항목: "계획 면적", 값: `${input.계획면적.toLocaleString("ko-KR")}㎡` },
+        { 항목: "농촌특화지구 후보 개소수", 값: `${input.후보개소수}개` },
+        { 항목: "농촌특화지구 지정 개소수", 값: `${input.지정개소수}개` },
+        { 항목: "읍ㆍ면 개소수", 값: `${input.읍면개소수}개` },
+        { 항목: "주민공람ㆍ공청회 횟수", 값: `${input.주민공람공청회횟수}회` },
+        { 항목: "관계기관 협의 횟수", 값: `${input.관계기관협의횟수}회` },
+        { 항목: "의회의견 청취 횟수", 값: `${input.의회의견청취횟수}회` },
+        { 항목: "위원회 자문ㆍ심의 지원 횟수", 값: `${input.위원회자문심의지원횟수}회` },
+      ];
+  const 적용계수 = variant === "basic"
+    ? [
+        { 항목: "보정계수(읍ㆍ면 개소수)", 값: corr.보정읍면 },
+        { 항목: "보정계수(인구밀도)", 값: corr.보정인구밀도 },
+      ]
+    : [];
+  const 과업별시작행 = excelLib.factorSheetTaskStartRow(사업조건.length, 적용계수.length);
+
+  const laborItems = criteriaRows.map((row, i) => ({
+    업무구분: `${row.업무구분} - ${row.세부항목}`,
+    단위: row.단위,
+    기간: labor.rows[i].기간 || 1,
+    counts: row.grades,
+    적용배율: adjustedFactorCell(`'${RURAL_RESTRUCTURING_FACTOR_SHEET}'!B${과업별시작행 + i}`, factorRows[i].적용배율, ratiosByItem[row.업무구분]),
+    조정됨: ratiosByItem[row.업무구분] != null,
+  }));
+  const { rows: rrLaborRows, 직접인건비 } = excelLib.buildLaborRows(laborItems, ruralRestructuringCalc.GRADES, wageByGrade, RURAL_RESTRUCTURING_SECTOR_COL);
+  const rrMoneyCol = excelLib.gradeColLetter(ruralRestructuringCalc.GRADES.length + 3);
+  const laborRange = `${rrMoneyCol}3:${rrMoneyCol}${2 + laborItems.length}`;
+
+  const { rates } = statement;
+  const byType = Object.fromEntries(statement.rows.map((r) => [r.공종, r.금액]));
+  const 직접경비 = rates.직접경비;
+  const 제경비 = byType["제경비"];
+  const 기술료 = byType["기술료"];
+  const 소계 = 직접인건비 + 직접경비 + 제경비 + 기술료;
+  const 손해공제비기본값 = byType["손해공제비"];
+  const 합계 = 소계 + 손해공제비기본값;
+  const 부가세 = byType["부가가치세"];
+  const 총용역비 = statement.도급예정액;
+
+  const today = new Date();
+  const 연도 = `${today.getFullYear()}년`;
+  const 작성연월 = `${today.getFullYear()}년 ${today.getMonth() + 1}월`;
+
+  const wb = new ExcelJS.Workbook();
+
+  excelLib.buildCoverPageSheet(wb.addWorksheet("1.설계표지"), { 연도, 용역명, 발주기관명 });
+
+  excelLib.buildSummarySheet(wb.addWorksheet("2.갑지"), {
+    용역명,
+    작성연월,
+    사업위치: 과업대상지,
+    사업개요: [`농촌공간 재구조화 및 재생 ${RURAL_RESTRUCTURING_VARIANT_LABEL[variant]} 수립(세부내역 7.경비·산출내역서 참조)`],
+    사업기간: 과업기간표시,
+    총용역비: excelLib.formulaCell("'3.총괄'!K22", 총용역비),
+    순용역비: excelLib.formulaCell("'3.총괄'!K18", 합계),
+    부가가치세: excelLib.formulaCell("'3.총괄'!K20", 부가세),
+    발주기관명,
+  });
+
+  excelLib.buildOverallSheet(wb.addWorksheet("3.총괄"), {
+    용역명,
+    rows: [
+      { label: "1. 직접인건비", 노무비: excelLib.formulaCell(`SUM('5.투입인원수 산정'!${laborRange})`, 직접인건비), 합계금액: excelLib.formulaCell("F4", 직접인건비) },
+      { label: "2. 직접경비", 경비금액: excelLib.formulaCell("'7.경비'!F6", 직접경비), 합계금액: excelLib.formulaCell("J6", 직접경비) },
+      { label: "3. 제경비", 합계금액: excelLib.formulaCell("K4*110/100", 제경비), 비고: `직접인건비×${rates.제경비율}%` },
+      { label: "4. 기술료", 합계금액: excelLib.formulaCell("(K4+K8)*20/100", 기술료), 비고: `(직접인건비+제경비)×${rates.기술료율}%` },
+      { label: "소   계", 합계금액: excelLib.formulaCell("SUM(K4:K10)", 소계), bold: true },
+      { label: "5. 손해배상공제료", 합계금액: excelLib.formulaCell(`'${RURAL_RESTRUCTURING_INSURANCE_SHEET}'!B5`, 손해공제비기본값), 비고: "엔지니어링공제조합 견적 반영" },
+      { label: "6. 절   사", 합계금액: 0, 비고: "미적용(정책 미정)" },
+      { label: "합   계", 합계금액: excelLib.formulaCell("SUM(K12:K16)", 합계), bold: true },
+      { label: "7. 부가가치세", 합계금액: excelLib.formulaCell("K18*10/100", 부가세), 비고: `합계×${rates.부가세율}%` },
+      { label: "총 용 역 비", 합계금액: excelLib.formulaCell("K18+K20", 총용역비), bold: true },
+    ],
+  });
+
+  const unitPriceItemDefs = criteriaResult.map((row, i) => ({
+    품목명: `${row.업무구분} ${row.세부항목}`,
+    기간: labor.rows[i].기간 || 1,
+    등급별: ruralRestructuringCalc.GRADES.filter((g) => row.grades[g] > 0).map((g) => ({
+      등급: g,
+      인원: excelLib.formulaCell(laborSheetCellRef(ruralRestructuringCalc.GRADES, g, i), row.grades[g]),
+    })),
+    조정됨: row.조정됨,
+  }));
+  excelLib.buildUnitPriceListSheet(wb.addWorksheet("4.일위대가"), {
+    items: excelLib.buildUnitPriceItems(unitPriceItemDefs, wageByGrade, RURAL_RESTRUCTURING_SECTOR_COL),
+  });
+
+  const laborSheet = wb.addWorksheet("5.투입인원수 산정");
+  excelLib.buildLaborEstimateSheet(laborSheet, { GRADES: ruralRestructuringCalc.GRADES, rows: rrLaborRows });
+  excelLib.embedReferenceImages(wb, laborSheet, {
+    buffers: readCriteriaImages("ruralRestructuring", "투입인원수_산정기준", variant),
+    startCol: nextFreeCol(laborSheet), row: 0, width: 420, height: 594,
+  });
+
+  const factorSheet = wb.addWorksheet(RURAL_RESTRUCTURING_FACTOR_SHEET);
+  const factorSheetResult = excelLib.buildFactorSheet(factorSheet, {
+    사업조건,
+    적용계수,
+    과업별적용: {
+      columns: [
+        { key: "업무구분", type: "name", header: "업 무 구 분" },
+        { key: "적용배율", type: "qty", header: "적용배율" },
+        { key: "비고", type: "note", header: "비 고" },
+        ...ruralRestructuringCalc.GRADES.map((g) => ({ key: `기준_${g}`, type: "qty", header: `${g}\n(기준)` })),
+        ...ruralRestructuringCalc.GRADES.map((g) => ({ key: `최종_${g}`, type: "qty", header: `${g}\n(최종)` })),
+      ],
+      rows: factorRows,
+    },
+  });
+  if (factorSheetResult.과업별시작행 !== 과업별시작행) {
+    throw new Error(`"5.투입인원수 산정"이 참조한 행(${과업별시작행})과 실제 "${RURAL_RESTRUCTURING_FACTOR_SHEET}" 레이아웃이 어긋났다.`);
+  }
+  excelLib.embedReferenceImages(wb, factorSheet, {
+    buffers: readCriteriaImages("ruralRestructuring", "환산계수_보정계수", variant),
+    startCol: nextFreeCol(factorSheet), row: 0, width: 420, height: 594,
+  });
+
+  excelLib.buildListSheet(wb.addWorksheet("7.경비"), {
+    title: "단   가   산   출   서",
+    columns: [
+      { key: "항목", type: "name", header: "항 목" },
+      { key: "산출내역", type: "spec", header: "산 출 내 역", width: 32 },
+      { key: "수량", type: "qty", header: "수 량" },
+      { key: "단위", type: "unit", header: "단 위" },
+      { key: "단가", type: "amount", header: "단 가" },
+      { key: "금액", type: "amount", header: "금 액" },
+    ],
+    rows: buildDirectExpenseRows(직접경비, ["제출도서 인쇄비", "주민설명회 운영비", "현장조사 경비"]),
+    totalColumns: ["금액"],
+  });
+
+  const wageTable = await environmentCalc.fetchWageTableRows(admin.firestore());
+  const wageSheet = wb.addWorksheet("8.노임단가");
+  excelLib.buildListSheet(wageSheet, {
+    title: "노   임   단   가",
+    columns: [
+      { key: "직종명", type: "name", header: "직 종 명", width: 14 },
+      ...["기계설비", "전기", "정보통신", "건설", "환경", "원자력", "기타"].map((f) => ({ key: f, type: "amount", header: f, width: 12 })),
+    ],
+    rows: wageTable,
+    totalColumns: [],
+  });
+  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 10, row: 0, width: 480, height: 679 });
+
+  excelLib.buildEngineeringInsuranceSheet(wb.addWorksheet(RURAL_RESTRUCTURING_INSURANCE_SHEET), { 견적액: 손해공제비기본값 });
+
+  wb.eachSheet((ws) => excelLib.applyCleanPrintFrame(ws));
+
+  return Buffer.from(await wb.xlsx.writeBuffer());
+}
+
+async function buildRuralRestructuringDirective(variant, { 용역명, 발주기관명, 과업대상지, 과업기간표시, input, 추가요구사항, 문단수정 }) {
+  const templatePath = path.join(__dirname, "serviceBlueprint", "ruralRestructuring", "templates", `directive_${variant}.hwpx`);
+  const zip = await JSZip.loadAsync(fs.readFileSync(templatePath));
+  const sectionNames = Object.keys(zip.files).filter((n) => /^Contents\/section\d+\.xml$/i.test(n));
+
+  const today = new Date().toISOString().slice(0, 10);
+  const valueByToken = {
+    "용역명": 용역명,
+    "날짜": today,
+    "발주기관명": 발주기관명,
+    "과업대상지": 과업대상지,
+    "과업기간": 과업기간표시,
+  };
+
+  for (const name of sectionNames) {
+    let xml = await zip.file(name).async("string");
+    xml = applyParagraphEdits(xml, 문단수정);
+    xml = applyGenericExtraClauses(xml, 추가요구사항);
+    xml = xml.replace(/\{\{([^}]+)\}\}/g, (m, token) => {
+      const value = valueByToken[token.trim()];
+      return value != null ? escapeXml(value) : m;
+    });
+    zip.file(name, xml);
+  }
+
+  return zip.generateAsync({ type: "nodebuffer" });
+}
+
+function makeRuralRestructuringService(variant, suffix) {
+  const calcFnName = `calculateRuralRestructuring${suffix}Fee`;
+  exports[calcFnName] = onCall({ memory: "256MiB", timeoutSeconds: 30 }, async (request) => {
+    const uid = request.auth && request.auth.uid;
+    if (!uid) throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
+
+    const input = assertRuralRestructuringInput(request.data, variant);
+    const { criteriaRows, labor, statement, adjustmentNotes } = await runRuralRestructuringCalculation(variant, input);
+    return {
+      technicalRows: ruralRestructuringTechnicalRows(labor, criteriaRows),
+      직접인건비: labor.직접인건비, statement, adjustmentNotes,
+    };
+  });
+
+  const genFnName = `generateRuralRestructuring${suffix}Documents`;
+  exports[genFnName] = onCall({ memory: "512MiB", timeoutSeconds: 60 }, async (request) => {
+    const uid = request.auth && request.auth.uid;
+    if (!uid) throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
+
+    const data = request.data || {};
+    const 용역명 = String(data.용역명 || "").trim();
+    const 발주기관명 = String(data.발주기관명 || "").trim();
+    const 과업대상지 = String(data.과업대상지 || "").trim();
+    const 과업기간일수 = Number(data.과업기간일수);
+    if (!용역명 || !발주기관명 || !과업대상지) {
+      throw new HttpsError("invalid-argument", "용역명·발주기관명·과업대상지를 모두 입력해주세요.");
+    }
+    if (!Number.isFinite(과업기간일수) || 과업기간일수 <= 0) {
+      throw new HttpsError("invalid-argument", "과업기간(일수)을 올바르게 입력해주세요.");
+    }
+
+    const input = assertRuralRestructuringInput(data, variant);
+    const { criteriaRows, wageByGrade, criteriaResult, labor, statement, ratiosByItem } = await runRuralRestructuringCalculation(variant, input);
+    await consumeGeneration(uid);
+
+    const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
+    const 추가요구사항 = sanitizeExtraClauses(data.추가요구사항);
+    const 문단수정 = sanitizeParagraphEdits(data.문단수정);
+    const [xlsxBuf, hwpxBuf] = await Promise.all([
+      buildRuralRestructuringExcel(variant, { 용역명, 발주기관명, 과업대상지, 과업기간표시, input, criteriaRows, wageByGrade, criteriaResult, labor, statement, ratiosByItem }),
+      buildRuralRestructuringDirective(variant, { 추가요구사항, 문단수정, 용역명, 발주기관명, 과업대상지, 과업기간표시, input }),
+    ]);
+
+    return {
+      fileBaseName: 용역명,
+      도급예정액: statement.도급예정액,
+      statement,
+      xlsxBase64: xlsxBuf.toString("base64"),
+      hwpxBase64: hwpxBuf.toString("base64"),
+    };
+  });
+
+  const previewFnName = `previewRuralRestructuring${suffix}Directive`;
+  exports[previewFnName] = onCall({ memory: "256MiB", timeoutSeconds: 30 }, async (request) => {
+    const uid = request.auth && request.auth.uid;
+    if (!uid) throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
+
+    const data = request.data || {};
+    const 용역명 = String(data.용역명 || "").trim();
+    const 발주기관명 = String(data.발주기관명 || "").trim();
+    const 과업대상지 = String(data.과업대상지 || "").trim();
+    const 과업기간일수 = Number(data.과업기간일수);
+    if (!용역명 || !발주기관명 || !과업대상지) {
+      throw new HttpsError("invalid-argument", "용역명·발주기관명·과업대상지를 모두 입력해주세요.");
+    }
+    if (!Number.isFinite(과업기간일수) || 과업기간일수 <= 0) {
+      throw new HttpsError("invalid-argument", "과업기간(일수)을 올바르게 입력해주세요.");
+    }
+
+    const input = assertRuralRestructuringInput(data, variant);
+    const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
+    const 추가요구사항 = sanitizeExtraClauses(data.추가요구사항);
+    const 문단수정 = sanitizeParagraphEdits(data.문단수정);
+    const hwpxBuf = await buildRuralRestructuringDirective(variant, { 추가요구사항, 문단수정, 용역명, 발주기관명, 과업대상지, 과업기간표시, input });
+    return { previewText: await extractReadableText(hwpxBuf) };
+  });
+}
+
+makeRuralRestructuringService("basic", "Basic");
+makeRuralRestructuringService("implementation", "Implementation");
+
+async function prepareRuralRestructuringItem(variant, rawInput) {
+  const input = assertRuralRestructuringInput(rawInput, variant);
+  const { criteriaRows, wageByGrade, criteriaResult, labor } = await runRuralRestructuringCalculation(variant, input);
+  const rows = criteriaRows.map((row, i) => ({
+    업무구분: `${row.업무구분} - ${row.세부항목}`,
+    단위: row.단위,
+    기간: labor.rows[i].기간 || 1,
+    기준grades: row.grades,
+    grades: criteriaResult[i].grades,
+    적용배율: criteriaResult[i].적용배율,
+    비고: `환산계수${row.환산계수 || "없음"}`,
+  }));
+  const unitPriceItemDefs = criteriaResult.map((row, i) => ({
+    품목명: `${row.업무구분} ${row.세부항목}`,
+    기간: labor.rows[i].기간 || 1,
+    등급별: ruralRestructuringCalc.GRADES.filter((g) => row.grades[g] > 0).map((g) => ({ 등급: g, 인원: row.grades[g] })),
+    조정됨: row.조정됨,
+  }));
+  const corr = variant === "basic" ? ruralRestructuringCalc.computeBasicCorrectionFactors(input) : null;
+  return {
+    key: `ruralRestructuring${variant === "basic" ? "Basic" : "Implementation"}`,
+    label: `농촌공간 재구조화 및 재생 - ${RURAL_RESTRUCTURING_VARIANT_LABEL[variant]}`,
+    GRADES: ruralRestructuringCalc.GRADES, SECTOR_COL: RURAL_RESTRUCTURING_SECTOR_COL, wageKeyByGrade: {}, wageByGrade,
+    rows,
+    사업조건: variant === "basic"
+      ? [{ 항목: "대상지역 면적", 값: `${input.대상지역면적.toLocaleString("ko-KR")}㎢` }]
+      : [{ 항목: "계획 면적", 값: `${input.계획면적.toLocaleString("ko-KR")}㎡` }],
+    적용계수: variant === "basic"
+      ? [{ 항목: "보정계수(읍ㆍ면 개소수)", 값: corr.보정읍면 }, { 항목: "보정계수(인구밀도)", 값: corr.보정인구밀도 }]
+      : [],
+    unitPriceItemDefs,
+    직접인건비: labor.직접인건비,
+    직접경비: (input.rates && input.rates.직접경비) ?? 5000000,
+    설명: `농촌공간 재구조화 및 재생 ${RURAL_RESTRUCTURING_VARIANT_LABEL[variant]} 수립 용역`,
+    referenceImages: { basketFolder: "ruralRestructuring", variant },
+  };
+}
+async function prepareRuralRestructuringBasicItem(rawInput) {
+  return prepareRuralRestructuringItem("basic", rawInput);
+}
+async function prepareRuralRestructuringImplementationItem(rawInput) {
+  return prepareRuralRestructuringItem("implementation", rawInput);
+}
+
 const COMBINED_ADAPTERS = {
   environment: prepareEnvironmentItem,
   traffic: prepareTrafficItem,
@@ -9403,6 +10569,10 @@ const COMBINED_ADAPTERS = {
   blockSystemPlanning: prepareBlockSystemPlanningItem,
   treatmentFacility: prepareTreatmentFacilityItem,
   sewerPipe: prepareSewerPipeItem,
+  mountainHazardReview: prepareMountainHazardReviewItem,
+  ruralMaintenance: prepareRuralMaintenanceItem,
+  ruralRestructuringBasic: prepareRuralRestructuringBasicItem,
+  ruralRestructuringImplementation: prepareRuralRestructuringImplementationItem,
 };
 
 async function runCombinedCalculation(selections) {
@@ -9707,3 +10877,7 @@ exports.generateCombinedDocuments = onCall({ memory: "512MiB", timeoutSeconds: 6
 // 1회성 시딩 함수(seedNewBasketsDec19)는 Firestore 업로드 완료 후 제거함(기존 관례와 동일) —
 // 2026-12-19, 신규 7개 바구니(간이공공하수처리시설/상수도관망관리 4종/하수도설계 2종) 13개
 // criteria 컬렉션(20+29+32+19+20+8+24+22+32+37+21+30+33=327건) 업로드 완료.
+
+// 1회성 시딩 함수(seedNewBasketsDec25)는 Firestore 업로드 완료 후 제거함(기존 관례와 동일) —
+// 2026-12-25, 신규 3개 바구니(농촌공간 재구조화및재생 기본/시행계획, 농촌공간정비사업,
+// 산지관리-재해위험성검토) 4개 criteria 컬렉션(6+37+28+26=97건) 업로드 완료.
