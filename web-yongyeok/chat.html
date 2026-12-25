@@ -140,6 +140,12 @@
         const calculateRailwayDiagnosisSignalPerformanceFee = httpsCallable(functions, "calculateRailwayDiagnosisSignalPerformanceFee");
         const generateRailwayDiagnosisSignalPerformanceDocuments = httpsCallable(functions, "generateRailwayDiagnosisSignalPerformanceDocuments");
         const previewRailwayDiagnosisSignalPerformanceDirective = httpsCallable(functions, "previewRailwayDiagnosisSignalPerformanceDirective");
+        const calculateRailwayDiagnosisPowerDiagnosisFee = httpsCallable(functions, "calculateRailwayDiagnosisPowerDiagnosisFee");
+        const generateRailwayDiagnosisPowerDiagnosisDocuments = httpsCallable(functions, "generateRailwayDiagnosisPowerDiagnosisDocuments");
+        const previewRailwayDiagnosisPowerDiagnosisDirective = httpsCallable(functions, "previewRailwayDiagnosisPowerDiagnosisDirective");
+        const calculateRailwayDiagnosisPowerPerformanceFee = httpsCallable(functions, "calculateRailwayDiagnosisPowerPerformanceFee");
+        const generateRailwayDiagnosisPowerPerformanceDocuments = httpsCallable(functions, "generateRailwayDiagnosisPowerPerformanceDocuments");
+        const previewRailwayDiagnosisPowerPerformanceDirective = httpsCallable(functions, "previewRailwayDiagnosisPowerPerformanceDirective");
         const draftAdditionalDirectiveClauses = httpsCallable(functions, "draftAdditionalDirectiveClauses");
         const draftParagraphEdit = httpsCallable(functions, "draftParagraphEdit");
         const interpretDirectiveRequest = httpsCallable(functions, "interpretDirectiveRequest");
@@ -3375,6 +3381,488 @@
             },
         ];
 
+        // ── 질문 대본 — 「철도시설 정밀진단 및 성능평가(전철전력분야) 표준품셈」 제2장
+        // "철도시설 정밀진단"(297개 세부항목, 환산계수①~54개 코드로 압축). calc.js(variant
+        // "diagnosis")와 1:1 대응. 환산계수가 fixed인 1/54번은 질문하지 않는다. 3번·51번은
+        // 둘 다 "A=전체 정밀진단 대상설비 개수"라 질문 한 번(A)으로 양쪽을 채운다. 가중합산식
+        // 코드(6,7,11,16,17,18)는 유형별 대수를 N1/N2/(N3)로 나눠 따로 받는다(사용자 확정
+        // 설계 — 2026-12-26). 동작상태(7)/부분방전(9)/SF6수분(10)은 보정계수_시설특성이 걸려
+        // 있어 설비유형 선택(select)도 추가로 받는다.
+        const RAILWAY_DIAGNOSIS_POWER_FACILITY_CHOICES = [
+            { label: "가스절연개폐기(170kV)", value: "가스절연개폐기_170kV" },
+            { label: "가스절연개폐기(72.5kV)", value: "가스절연개폐기_72.5kV" },
+            { label: "가스절연개폐기(29kV/22.9kV)", value: "가스절연개폐기_29kV_22.9kV" },
+            { label: "그 외 설비", value: "그외설비" },
+        ];
+        const RAILWAY_DIAGNOSIS_POWER_DIAGNOSIS_QUESTIONS = [
+            {
+                id: "용역명", type: "text",
+                ask: "안녕하세요. AI채팅이 철도시설 정밀진단(전철전력분야) 산출내역서와 과업지시서 작성을 도와드릴게요.\n먼저, 이번 용역의 정식 명칭이 뭔가요?",
+                hint: "과업지시서 표지와 본문에 그대로 들어갑니다.",
+                placeholder: "예: OO선 전철전력설비 정밀진단 용역",
+            },
+            {
+                id: "발주기관명", type: "text",
+                ask: "발주하시는 기관(또는 회사) 이름을 알려주세요.",
+                placeholder: "예: 국가철도공단",
+            },
+            {
+                id: "과업대상지", type: "text",
+                ask: "사업 대상지(구간) 위치를 알려주세요.",
+                placeholder: "예: OO선 OO~OO역 구간",
+            },
+            {
+                id: "S", type: "number",
+                ask: "현장조사 대상 역사 수는 몇 역인가요?",
+                hint: "역사 수 — S/3 (S=대상구간 역사 수). 품셈 환산계수2번(현장조사)에 쓰여요.",
+                placeholder: "예: 6",
+            },
+            {
+                id: "A", type: "number",
+                ask: "전체 정밀진단 대상설비 개수는 몇 개인가요?",
+                hint: "관련자료 검토 — (A/100)^0.55 (A=전체 정밀진단 대상설비 개수). \"관련자료 검토\"와 \"정밀진단평가\" 두 항목에 똑같이 쓰여요.",
+                placeholder: "예: 350",
+            },
+            {
+                id: "q4", type: "number",
+                ask: "절연저항(철도송변전설비ㆍ철도전력설비) 시험 대상은 몇 대인가요?",
+                hint: "절연저항(송변전/전력설비) — 단위: 대",
+                placeholder: "예: 20",
+            },
+            {
+                id: "q5", type: "number",
+                ask: "코로나 시험 대상은 몇 대인가요?",
+                hint: "코로나(송변전/전력설비) — 단위: 대",
+                placeholder: "예: 20",
+            },
+            {
+                id: "q6_n1", type: "number",
+                ask: "열화상 측정 대상 중 가공송전선로ㆍR-C BANK 등은 몇 대인가요?",
+                hint: "열화상 — 3.0×N1(가공송전선로·R-C BANK 등)+N2(기타). 유형별로 대수를 나눠 입력해요.",
+                placeholder: "예: 5",
+            },
+            {
+                id: "q6_n2", type: "number",
+                ask: "열화상 측정 대상 중 그 외 기타 설비는 몇 대인가요?",
+                hint: "열화상 — 3.0×N1(가공송전선로·R-C BANK 등)+N2(기타)",
+                placeholder: "예: 10",
+            },
+            {
+                id: "q7_n1", type: "number",
+                ask: "동작상태 시험 대상 중 가스절연개폐기는 몇 대인가요?",
+                hint: "동작상태 — 8.0×N1(가스절연개폐기)+2.0×N2(진공차단기/발전기_고압)+N3(기타)",
+                placeholder: "예: 4",
+            },
+            {
+                id: "q7_n2", type: "number",
+                ask: "동작상태 시험 대상 중 진공차단기ㆍ발전기(고압)는 몇 대인가요?",
+                hint: "동작상태 — 8.0×N1(가스절연개폐기)+2.0×N2(진공차단기/발전기_고압)+N3(기타)",
+                placeholder: "예: 3",
+            },
+            {
+                id: "q7_n3", type: "number",
+                ask: "동작상태 시험 대상 중 그 외 기타 설비는 몇 대인가요?",
+                hint: "동작상태 — 8.0×N1(가스절연개폐기)+2.0×N2(진공차단기/발전기_고압)+N3(기타)",
+                placeholder: "예: 8",
+            },
+            {
+                id: "facility7", type: "choice",
+                ask: "동작상태 시험 대상 설비의 전압등급을 알려주세요(보정계수에 반영돼요).",
+                hint: "가스절연개폐기 전압등급에 따라 보정계수가 다르게 적용돼요(170kV=1.00, 72.5kV=0.85, 29kV/22.9kV=0.70, 그 외 설비=1.00).",
+                choices: RAILWAY_DIAGNOSIS_POWER_FACILITY_CHOICES,
+            },
+            {
+                id: "q8", type: "number",
+                ask: "유전정접 시험 대상은 몇 대인가요?",
+                hint: "유전정접 — 단위: 대",
+                placeholder: "예: 15",
+            },
+            {
+                id: "q9", type: "number",
+                ask: "부분방전 시험 대상은 몇 대인가요?",
+                hint: "부분방전 — 절연체에서 발생하는 미세 방전을 검출하여 절연성능을 측정, 단위: 대",
+                placeholder: "예: 15",
+            },
+            {
+                id: "facility9", type: "choice",
+                ask: "부분방전 시험 대상 설비의 전압등급을 알려주세요(보정계수에 반영돼요).",
+                hint: "가스절연개폐기 전압등급에 따라 보정계수가 다르게 적용돼요(170kV=1.00, 72.5kV=0.85, 29kV/22.9kV=0.70, 그 외 설비=1.00).",
+                choices: RAILWAY_DIAGNOSIS_POWER_FACILITY_CHOICES,
+            },
+            {
+                id: "q10", type: "number",
+                ask: "SF6수분 시험 대상은 몇 bay인가요?",
+                hint: "SF6수분 — 가스 내 수분과 순도를 확인하여 누기 여부를 측정, 단위: bay",
+                placeholder: "예: 8",
+            },
+            {
+                id: "facility10", type: "choice",
+                ask: "SF6수분 시험 대상 설비의 전압등급을 알려주세요(보정계수에 반영돼요).",
+                hint: "가스절연개폐기 전압등급에 따라 보정계수가 다르게 적용돼요(170kV=1.00, 72.5kV=0.85, 29kV/22.9kV=0.70, 그 외 설비=1.00).",
+                choices: RAILWAY_DIAGNOSIS_POWER_FACILITY_CHOICES,
+            },
+            {
+                id: "q11_n1", type: "number",
+                ask: "절연유 가스분석 대상 중 급전용ㆍ단권변압기는 몇 대인가요?",
+                hint: "절연유 가스분석 — 4.0×N1(급전용/단권변압기)+N2(기타)",
+                placeholder: "예: 4",
+            },
+            {
+                id: "q11_n2", type: "number",
+                ask: "절연유 가스분석 대상 중 그 외 기타 설비는 몇 대인가요?",
+                hint: "절연유 가스분석 — 4.0×N1(급전용/단권변압기)+N2(기타)",
+                placeholder: "예: 6",
+            },
+            {
+                id: "q12", type: "number",
+                ask: "누설전류 시험 대상은 몇 대인가요?",
+                hint: "누설전류 — 단위: 대",
+                placeholder: "예: 10",
+            },
+            {
+                id: "q13", type: "number",
+                ask: "진공도 시험 대상은 몇 대인가요?",
+                hint: "진공도 — 단위: 대",
+                placeholder: "예: 10",
+            },
+            {
+                id: "q14", type: "number",
+                ask: "접촉저항 시험 대상은 몇 대인가요?",
+                hint: "접촉저항 — 단위: 대",
+                placeholder: "예: 10",
+            },
+            {
+                id: "q15", type: "number",
+                ask: "소음 측정 대상은 몇 대인가요?",
+                hint: "소음 — 단위: 대",
+                placeholder: "예: 10",
+            },
+            {
+                id: "q16_n1", type: "number",
+                ask: "주파수 응답 시험 대상 중 변압기반은 몇 대인가요?",
+                hint: "주파수 응답 — 2.0×N1(변압기반)+N2(기타)",
+                placeholder: "예: 3",
+            },
+            {
+                id: "q16_n2", type: "number",
+                ask: "주파수 응답 시험 대상 중 그 외 기타 설비는 몇 대인가요?",
+                hint: "주파수 응답 — 2.0×N1(변압기반)+N2(기타)",
+                placeholder: "예: 7",
+            },
+            {
+                id: "q17_n1", type: "number",
+                ask: "부식 균열 점검 대상 중 수배전설비는 몇 대인가요?",
+                hint: "부식 균열 — 8.0×N1(수배전설비)+N2(기타)",
+                placeholder: "예: 2",
+            },
+            {
+                id: "q17_n2", type: "number",
+                ask: "부식 균열 점검 대상 중 그 외 기타 설비는 몇 대인가요?",
+                hint: "부식 균열 — 8.0×N1(수배전설비)+N2(기타)",
+                placeholder: "예: 8",
+            },
+            {
+                id: "q18_n1", type: "number",
+                ask: "누유ㆍ누기 점검 대상 중 수배전설비는 몇 대인가요?",
+                hint: "누유 누기 — 5.0×N1(수배전설비)+N2(기타)",
+                placeholder: "예: 2",
+            },
+            {
+                id: "q18_n2", type: "number",
+                ask: "누유ㆍ누기 점검 대상 중 그 외 기타 설비는 몇 대인가요?",
+                hint: "누유 누기 — 5.0×N1(수배전설비)+N2(기타)",
+                placeholder: "예: 8",
+            },
+            {
+                id: "q19", type: "number",
+                ask: "경사ㆍ침하 점검 대상은 몇 대인가요?",
+                hint: "경사 침하 — 단위: 대",
+                placeholder: "예: 10",
+            },
+            {
+                id: "q20", type: "number",
+                ask: "운전전류 측정 대상은 몇 대인가요?",
+                hint: "운전전류 — 단위: 대",
+                placeholder: "예: 10",
+            },
+            {
+                id: "q21", type: "number",
+                ask: "입출력 전압ㆍ전류 측정 대상은 몇 대인가요?",
+                hint: "입출력 전압, 전류 — 단위: 대",
+                placeholder: "예: 10",
+            },
+            {
+                id: "q22", type: "number",
+                ask: "전차선 점검 대상은 몇 섹션인가요?",
+                hint: "전차선(섹션) — 전차선로설비 세부시험 공통 환산계수",
+                placeholder: "예: 20",
+            },
+            {
+                id: "q23", type: "number",
+                ask: "조가선 점검 대상은 몇 섹션인가요?",
+                hint: "조가선(섹션)",
+                placeholder: "예: 20",
+            },
+            {
+                id: "q24", type: "number",
+                ask: "드로퍼(행어이어) 점검 대상은 몇 km인가요?",
+                hint: "드로퍼(행어이어)(km)",
+                placeholder: "예: 15",
+            },
+            {
+                id: "q25", type: "number",
+                ask: "균압장치 점검 대상은 몇 개소인가요?",
+                hint: "균압장치(개소)",
+                placeholder: "예: 5",
+            },
+            {
+                id: "q26", type: "number",
+                ask: "흐름방지장치 점검 대상은 몇 개소인가요?",
+                hint: "흐름방지장치(개소)",
+                placeholder: "예: 5",
+            },
+            {
+                id: "q27", type: "number",
+                ask: "R-BAR 점검 대상은 몇 섹션인가요?",
+                hint: "R-BAR(섹션)",
+                placeholder: "예: 10",
+            },
+            {
+                id: "q28", type: "number",
+                ask: "T-BAR 점검 대상은 몇 섹션인가요?",
+                hint: "T-BAR(섹션)",
+                placeholder: "예: 10",
+            },
+            {
+                id: "q29", type: "number",
+                ask: "급전선(나선) 점검 대상은 몇 개소인가요?",
+                hint: "급전선(나선)(개소)",
+                placeholder: "예: 8",
+            },
+            {
+                id: "q30", type: "number",
+                ask: "급전선(케이블) 점검 대상은 몇 개소인가요?",
+                hint: "급전선(케이블)(개소)",
+                placeholder: "예: 8",
+            },
+            {
+                id: "q31", type: "number",
+                ask: "가공지선 점검 대상은 몇 개소인가요?",
+                hint: "가공지선(개소)",
+                placeholder: "예: 8",
+            },
+            {
+                id: "q32", type: "number",
+                ask: "애자형섹션 점검 대상은 몇 개소인가요?",
+                hint: "애자형섹션(개소)",
+                placeholder: "예: 8",
+            },
+            {
+                id: "q33", type: "number",
+                ask: "절연구분장치 점검 대상은 몇 개소인가요?",
+                hint: "절연구분장치(개소)",
+                placeholder: "예: 8",
+            },
+            {
+                id: "q34", type: "number",
+                ask: "건넘선장치 점검 대상은 몇 개소인가요?",
+                hint: "건넘선장치(개소)",
+                placeholder: "예: 8",
+            },
+            {
+                id: "q35", type: "number",
+                ask: "전차선로용애자(현수ㆍ장간ㆍ지지애자) 점검 대상은 몇 EA인가요?",
+                hint: "전차선로용애자(현수,장간,지지애자)(EA)",
+                placeholder: "예: 30",
+            },
+            {
+                id: "q36", type: "number",
+                ask: "자동장력조정장치(활차식) 점검 대상은 몇 개소인가요?",
+                hint: "자동장력조정장치(활차식)(개소)",
+                placeholder: "예: 8",
+            },
+            {
+                id: "q37", type: "number",
+                ask: "자동장력조정장치(도르래) 점검 대상은 몇 개소인가요?",
+                hint: "자동장력조정장치(도르래)(개소)",
+                placeholder: "예: 8",
+            },
+            {
+                id: "q38", type: "number",
+                ask: "자동장력조정장치(스프링식) 점검 대상은 몇 개소인가요?",
+                hint: "자동장력조정장치(스프링식)(개소)",
+                placeholder: "예: 8",
+            },
+            {
+                id: "q39", type: "number",
+                ask: "인류장치 점검 대상은 몇 개소인가요?",
+                hint: "인류장치(개소)",
+                placeholder: "예: 8",
+            },
+            {
+                id: "q40", type: "number",
+                ask: "전철주 점검 대상은 몇 본인가요?",
+                hint: "전철주(본)",
+                placeholder: "예: 20",
+            },
+            {
+                id: "q41", type: "number",
+                ask: "고정빔 점검 대상은 몇 본인가요?",
+                hint: "고정빔(본)",
+                placeholder: "예: 10",
+            },
+            {
+                id: "q42", type: "number",
+                ask: "하수강 점검 대상은 몇 본인가요?",
+                hint: "하수강(본)",
+                placeholder: "예: 10",
+            },
+            {
+                id: "q43", type: "number",
+                ask: "가동브래킷 점검 대상은 몇 본인가요?",
+                hint: "가동브래킷(본)",
+                placeholder: "예: 15",
+            },
+            {
+                id: "q44", type: "number",
+                ask: "터널브래킷(R-bar브래킷) 점검 대상은 몇 본인가요?",
+                hint: "터널브래킷(R-bar브래킷)(본)",
+                placeholder: "예: 10",
+            },
+            {
+                id: "q45", type: "number",
+                ask: "스펜선빔 점검 대상은 몇 개소인가요?",
+                hint: "스펜선빔(개소)",
+                placeholder: "예: 8",
+            },
+            {
+                id: "q46", type: "number",
+                ask: "단로기(전차선로) 점검 대상은 몇 개소인가요?",
+                hint: "단로기(전차선로)(개소)",
+                placeholder: "예: 8",
+            },
+            {
+                id: "q47", type: "number",
+                ask: "부하개폐기 점검 대상은 몇 개소인가요?",
+                hint: "부하개폐기(개소)",
+                placeholder: "예: 8",
+            },
+            {
+                id: "q48", type: "number",
+                ask: "제어장치 점검 대상은 몇 개소인가요?",
+                hint: "제어장치(개소)",
+                placeholder: "예: 8",
+            },
+            {
+                id: "q49", type: "number",
+                ask: "전차선로용 피뢰기 점검 대상은 몇 개소인가요?",
+                hint: "전차선로용 피뢰기(개소)",
+                placeholder: "예: 8",
+            },
+            {
+                id: "q50", type: "number",
+                ask: "접지단자함 점검 대상은 몇 개소인가요?",
+                hint: "접지단자함(개소)",
+                placeholder: "예: 8",
+            },
+            {
+                id: "L", type: "number",
+                ask: "종합평가 보고서를 작성할 구간 수는 몇 구간인가요?",
+                hint: "종합평가 — L(구간수, 그대로)",
+                placeholder: "예: 4",
+            },
+            {
+                id: "M", type: "number",
+                ask: "보수ㆍ보강 대책 수립 대상 정밀진단 대상설비 세분류 종류수는 몇 종류인가요?",
+                hint: "보수·보강 대책 — (M/10)^0.80 (M=정밀진단 대상설비(세분류) 종류수)",
+                placeholder: "예: 8",
+            },
+            {
+                id: "과업기간일수", type: "number",
+                ask: "과업 수행 기간은 며칠인가요?",
+                hint: "착수일로부터 며칠 안에 끝내야 하는지를 과업지시서 예정공정표에 넣어드릴게요.",
+                placeholder: "예: 240",
+            },
+        ];
+
+        // ── 질문 대본 — 「철도시설 정밀진단 및 성능평가(전철전력분야) 표준품셈」 제3장
+        // "철도시설 성능평가". calc.js(variant "performance")와 1:1 대응. 환산계수가 fixed인
+        // ①번(자료수집및분석/성능목표설정/유지관리전략제안및종합결론/성과품작성, 4개 세부항목이
+        // 전부 ①을 공유)은 질문하지 않는다. ②(N=시험 항목 수)/③(L=구간 수)만 받는다.
+        const RAILWAY_DIAGNOSIS_POWER_PERFORMANCE_QUESTIONS = [
+            {
+                id: "용역명", type: "text",
+                ask: "안녕하세요. AI채팅이 철도시설 성능평가(전철전력분야) 산출내역서와 과업지시서 작성을 도와드릴게요.\n먼저, 이번 용역의 정식 명칭이 뭔가요?",
+                hint: "과업지시서 표지와 본문에 그대로 들어갑니다.",
+                placeholder: "예: OO선 전철전력설비 성능평가 용역",
+            },
+            {
+                id: "발주기관명", type: "text",
+                ask: "발주하시는 기관(또는 회사) 이름을 알려주세요.",
+                placeholder: "예: 국가철도공단",
+            },
+            {
+                id: "과업대상지", type: "text",
+                ask: "사업 대상지(구간) 위치를 알려주세요.",
+                placeholder: "예: OO선 OO~OO역 구간",
+            },
+            {
+                id: "N", type: "number",
+                ask: "개별시설 평가 대상 전체 시험 항목 수는 몇 개인가요?",
+                hint: "시험 항목 수 — N/100 (N=전체 시험 항목 수)",
+                placeholder: "예: 200",
+            },
+            {
+                id: "L", type: "number",
+                ask: "결과분석ㆍ종합평가 보고서를 작성할 구간 수는 몇 구간인가요?",
+                hint: "구간 수 — L(그대로). 결과 분석/종합 평가 두 항목에 똑같이 쓰여요.",
+                placeholder: "예: 4",
+            },
+            {
+                id: "과업기간일수", type: "number",
+                ask: "과업 수행 기간은 며칠인가요?",
+                hint: "착수일로부터 며칠 안에 끝내야 하는지를 과업지시서 예정공정표에 넣어드릴게요.",
+                placeholder: "예: 120",
+            },
+        ];
+
+        // RAILWAY_DIAGNOSIS_POWER_DIAGNOSIS_QUESTIONS의 답변(a)을 calc.js가 기대하는
+        // quantitiesByCode({code:{value}} 또는 {code:{values:[...]}})로 조립한다. 단순수량
+        // 코드를 화이트리스트처럼 나열하지만(아래 SIMPLE_CODES), 이건 입력 UI 쪽 매핑일 뿐
+        // 백엔드 fetchCriteriaRows()의 화이트리스트 금지 규칙과는 무관하다.
+        const RAILWAY_DIAGNOSIS_POWER_DIAGNOSIS_SIMPLE_CODES = [
+            4, 5, 8, 9, 10, 12, 13, 14, 15, 19, 20, 21,
+            22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35,
+            36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50,
+        ];
+        const RAILWAY_DIAGNOSIS_POWER_DIAGNOSIS_WEIGHTED_CODES = { 6: 2, 7: 3, 11: 2, 16: 2, 17: 2, 18: 2 };
+        const RAILWAY_DIAGNOSIS_POWER_FACILITY_CODES = [7, 9, 10];
+
+        function buildRailwayDiagnosisPowerDiagnosisQuantities(a) {
+            const q = {};
+            q[2] = { value: a.S || 0 };
+            q[3] = { value: a.A || 0 };
+            RAILWAY_DIAGNOSIS_POWER_DIAGNOSIS_SIMPLE_CODES.forEach((code) => {
+                q[code] = { value: a["q" + code] || 0 };
+            });
+            Object.entries(RAILWAY_DIAGNOSIS_POWER_DIAGNOSIS_WEIGHTED_CODES).forEach(([code, n]) => {
+                const values = [];
+                for (let i = 1; i <= n; i++) values.push(a[`q${code}_n${i}`] || 0);
+                q[code] = { values };
+            });
+            q[51] = { value: a.A || 0 };
+            q[52] = { value: a.L || 0 };
+            q[53] = { value: a.M || 0 };
+            return q;
+        }
+        function buildRailwayDiagnosisPowerDiagnosisFacility(a) {
+            const f = {};
+            RAILWAY_DIAGNOSIS_POWER_FACILITY_CODES.forEach((code) => {
+                f[code] = a[`facility${code}`] || "그외설비";
+            });
+            return f;
+        }
+
         function buildRoadEngineInput(a) {
             const 단순단계 = a.단계 === "타당성조사";
             const base = {
@@ -4123,6 +4611,40 @@
                 }),
                 fileSuffix: "철도신호제어_성능평가",
             },
+            railwayDiagnosisPowerDiagnosis: {
+                label: "철도시설 정밀진단 및 성능평가(전철전력분야) - 정밀진단",
+                설명: "전철전력설비(철도송변전설비ㆍ전력설비 및 전차선로설비)의 열화상태를 세부시험(절연저항·코로나·열화상·동작상태·유전정접·부분방전·SF6수분 등)으로 정밀진단하는 용역. 성능평가(종합 성능등급 산정 중심)와는 업무 성격이 달라 품목도 별도로 등록돼 있음.",
+                questions: RAILWAY_DIAGNOSIS_POWER_DIAGNOSIS_QUESTIONS,
+                calcFn: calculateRailwayDiagnosisPowerDiagnosisFee,
+                genFn: generateRailwayDiagnosisPowerDiagnosisDocuments,
+                previewFn: previewRailwayDiagnosisPowerDiagnosisDirective,
+                buildCalcInput: (a) => ({
+                    quantitiesByCode: buildRailwayDiagnosisPowerDiagnosisQuantities(a),
+                    facilityByCode: buildRailwayDiagnosisPowerDiagnosisFacility(a),
+                }),
+                buildGenInput: (a) => ({
+                    용역명: a.용역명, 발주기관명: a.발주기관명, 과업대상지: a.과업대상지, 과업기간일수: a.과업기간일수,
+                    quantitiesByCode: buildRailwayDiagnosisPowerDiagnosisQuantities(a),
+                    facilityByCode: buildRailwayDiagnosisPowerDiagnosisFacility(a),
+                }),
+                fileSuffix: "철도전철전력_정밀진단",
+            },
+            railwayDiagnosisPowerPerformance: {
+                label: "철도시설 정밀진단 및 성능평가(전철전력분야) - 성능평가",
+                설명: "전철전력설비의 성능을 개별시설·구간·노선 단위로 종합평가하여 유지관리 전략을 제안하는 용역. 정밀진단(세부 측정시험 중심)과는 업무 성격이 달라 품목도 별도로 등록돼 있음.",
+                questions: RAILWAY_DIAGNOSIS_POWER_PERFORMANCE_QUESTIONS,
+                calcFn: calculateRailwayDiagnosisPowerPerformanceFee,
+                genFn: generateRailwayDiagnosisPowerPerformanceDocuments,
+                previewFn: previewRailwayDiagnosisPowerPerformanceDirective,
+                buildCalcInput: (a) => ({
+                    quantitiesByCode: { "②": { value: a.N || 0 }, "③": { value: a.L || 0 } },
+                }),
+                buildGenInput: (a) => ({
+                    용역명: a.용역명, 발주기관명: a.발주기관명, 과업대상지: a.과업대상지, 과업기간일수: a.과업기간일수,
+                    quantitiesByCode: { "②": { value: a.N || 0 }, "③": { value: a.L || 0 } },
+                }),
+                fileSuffix: "철도전철전력_성능평가",
+            },
         };
 
         // 목록 폴백 화면("아래 목록에서 골라주세요")을 분야별로 묶어서 보여주기 위한 순서표 —
@@ -4152,7 +4674,7 @@
             // 그 분야명 하나를 label로 써서 소속 품셈을 전부 묶는다(기존처럼 세부 서비스명으로
             // 잘게 쪼개지 않음). "농림"이 그 첫 사례.
             { label: "농림", keys: ["ruralMaintenance", "ruralRestructuringBasic", "ruralRestructuringImplementation", "mountainHazardReview"] },
-            { label: "정보통신", keys: ["smartGreenIndustrialComplex", "electricalEngineeringDiagnosis", "electricalEngineeringSystemAnalysis", "infoCommSupervisionGeneral", "infoCommSupervisionApartment", "railwayDiagnosisSignalDiagnosis", "railwayDiagnosisSignalPerformance"] },
+            { label: "정보통신", keys: ["smartGreenIndustrialComplex", "electricalEngineeringDiagnosis", "electricalEngineeringSystemAnalysis", "infoCommSupervisionGeneral", "infoCommSupervisionApartment", "railwayDiagnosisSignalDiagnosis", "railwayDiagnosisSignalPerformance", "railwayDiagnosisPowerDiagnosis", "railwayDiagnosisPowerPerformance"] },
         ];
 
         let currentService = null;
