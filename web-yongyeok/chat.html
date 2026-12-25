@@ -2818,6 +2818,224 @@
             },
         ];
 
+        // ── 질문 대본 — 「전기설비 엔지니어링 표준품셈」(2023.01 공표, 산업통상자원부) 제2장
+        // "전기설비 진단". yongyeok/functions/serviceBlueprint/electricalEngineering/calc.js
+        // (variant "diagnosis")와 1:1 대응. 해당 없는 설비 항목은 0으로 비워두면 됨.
+        const ELECTRICAL_ENGINEERING_DIAGNOSIS_QUESTIONS = [
+            {
+                id: "용역명", type: "text",
+                ask: "안녕하세요. AI채팅이 전기설비 엔지니어링(전기설비진단) 산출내역서와 과업지시서 작성을 도와드릴게요.\n먼저, 이번 용역의 정식 명칭이 뭔가요?",
+                hint: "과업지시서 표지와 본문에 그대로 들어갑니다.",
+                placeholder: "예: OO변전소 전기설비 엔지니어링(전기설비진단) 용역",
+            },
+            {
+                id: "발주기관명", type: "text",
+                ask: "발주하시는 기관(또는 회사) 이름을 알려주세요.",
+                placeholder: "예: OO공사",
+            },
+            {
+                id: "과업대상지", type: "text",
+                ask: "사업 대상지 위치를 알려주세요.",
+                placeholder: "예: OO변전소 일원",
+            },
+            {
+                id: "개소수", type: "number",
+                ask: "기초조사 대상 개소수는 몇 개소인가요?",
+                placeholder: "예: 1",
+            },
+            {
+                id: "회로수", type: "number",
+                ask: "전력케이블 진단 대상 회로수는 몇 회로인가요?",
+                hint: "해당 설비가 없으면 0을 입력하세요.",
+                placeholder: "예: 10",
+            },
+            {
+                id: "BAY수", type: "number",
+                ask: "GIS(가스절연개폐장치) 진단 대상은 몇 BAY인가요?",
+                hint: "해당 설비가 없으면 0을 입력하세요.",
+                placeholder: "예: 4",
+            },
+            {
+                id: "변압기수", type: "number",
+                ask: "변압기 진단 대상은 몇 대인가요?",
+                hint: "해당 설비가 없으면 0을 입력하세요.",
+                placeholder: "예: 2",
+            },
+            {
+                id: "차단기수", type: "number",
+                ask: "차단기 진단 대상은 몇 대인가요?",
+                hint: "해당 설비가 없으면 0을 입력하세요.",
+                placeholder: "예: 6",
+            },
+            {
+                id: "보호계전기수", type: "number",
+                ask: "보호계전기 진단 대상은 몇 대인가요?",
+                hint: "해당 설비가 없으면 0을 입력하세요.",
+                placeholder: "예: 8",
+            },
+            {
+                id: "CT수", type: "number",
+                ask: "CT(계기용변류기) 특성시험 대상은 몇 대인가요?",
+                hint: "해당 설비가 없으면 0을 입력하세요.",
+                placeholder: "예: 6",
+            },
+            {
+                id: "PT수", type: "number",
+                ask: "PT(계기용변압기) 특성시험 대상은 몇 대인가요?",
+                hint: "해당 설비가 없으면 0을 입력하세요.",
+                placeholder: "예: 3",
+            },
+            {
+                id: "피뢰서지흡수기수", type: "number",
+                ask: "피뢰기ㆍ서지흡수기 진단 대상은 몇 대인가요?",
+                hint: "해당 설비가 없으면 0을 입력하세요.",
+                placeholder: "예: 4",
+            },
+            {
+                id: "피뢰설비개소수", type: "number",
+                ask: "피뢰설비(접지저항측정) 대상은 몇 개소인가요?",
+                hint: "해당 설비가 없으면 0을 입력하세요.",
+                placeholder: "예: 1",
+            },
+            {
+                id: "커패시터대수", type: "number",
+                ask: "커패시터(콘덴서) 특성시험 대상은 몇 대인가요?",
+                hint: "해당 설비가 없으면 0을 입력하세요.",
+                placeholder: "예: 2",
+            },
+            {
+                id: "접지설비개소수", type: "number",
+                ask: "접지설비 진단 대상은 몇 개소인가요?",
+                hint: "해당 설비가 없으면 0을 입력하세요.",
+                placeholder: "예: 1",
+            },
+            {
+                id: "비상발전기대수", type: "number",
+                ask: "비상용 예비발전기 점검 대상은 몇 대인가요?",
+                hint: "해당 설비가 없으면 0을 입력하세요.",
+                placeholder: "예: 1",
+            },
+            {
+                id: "전력품질개소수", type: "number",
+                ask: "전력품질 분석 대상은 몇 개소인가요?",
+                hint: "해당 설비가 없으면 0을 입력하세요.",
+                placeholder: "예: 1",
+            },
+            {
+                id: "회전기대수", type: "number",
+                ask: "회전기(전동기 등) 진단 대상은 몇 대인가요?",
+                hint: "해당 설비가 없으면 0을 입력하세요.",
+                placeholder: "예: 2",
+            },
+            {
+                id: "설비전압", type: "number",
+                ask: "대상 설비의 설비전압은 몇 kV인가요?",
+                hint: "154kV 이상이면 보정계수가 1.5배로 높아져요.",
+                placeholder: "예: 154",
+            },
+            {
+                id: "환경조건", type: "select",
+                ask: "작업 환경조건은 어떤가요?",
+                hint: "고소ㆍ밀폐장소는 안전조치가 추가로 필요해 보정계수가 더 높게 적용돼요.",
+                options: ["일반", "고소", "밀폐장소"],
+            },
+            {
+                id: "계전기종류", type: "select",
+                ask: "보호계전기 종류는 아날로그인가요, 디지털인가요?",
+                hint: "디지털 계전기는 설정값ㆍ통신 점검이 추가돼 보정계수가 1.5배예요.",
+                options: ["아날로그", "디지털"],
+            },
+            {
+                id: "계전요소수", type: "number",
+                ask: "계전요소수는 몇 개인가요?",
+                hint: "계전요소수가 많을수록 보정계수가 올라가요.",
+                placeholder: "예: 8",
+            },
+            {
+                id: "과업기간일수", type: "number",
+                ask: "과업 수행 기간은 며칠인가요?",
+                hint: "착수일로부터 며칠 안에 끝내야 하는지를 과업지시서 예정공정표에 넣어드릴게요.",
+                placeholder: "예: 90",
+            },
+        ];
+
+        // ── 질문 대본 — 「전기설비 엔지니어링 표준품셈」(2023.01 공표, 산업통상자원부) 제3장
+        // "전력계통 분석". yongyeok/functions/serviceBlueprint/electricalEngineering/calc.js
+        // (variant "systemAnalysis")와 1:1 대응.
+        const ELECTRICAL_ENGINEERING_SYSTEM_ANALYSIS_QUESTIONS = [
+            {
+                id: "용역명", type: "text",
+                ask: "안녕하세요. AI채팅이 전기설비 엔지니어링(전력계통분석) 산출내역서와 과업지시서 작성을 도와드릴게요.\n먼저, 이번 용역의 정식 명칭이 뭔가요?",
+                hint: "과업지시서 표지와 본문에 그대로 들어갑니다.",
+                placeholder: "예: OO변전소 전기설비 엔지니어링(전력계통분석) 용역",
+            },
+            {
+                id: "발주기관명", type: "text",
+                ask: "발주하시는 기관(또는 회사) 이름을 알려주세요.",
+                placeholder: "예: OO공사",
+            },
+            {
+                id: "과업대상지", type: "text",
+                ask: "사업 대상지 위치를 알려주세요.",
+                placeholder: "예: OO변전소 일원",
+            },
+            {
+                id: "회로수1", type: "number",
+                ask: "고장전류 계산 대상 회로수는 몇 회로인가요?(변압기ㆍ케이블ㆍ전동기ㆍ발전기 대수 합)",
+                placeholder: "예: 20",
+            },
+            {
+                id: "계전기대수", type: "number",
+                ask: "보호협조 분석 대상 계전기는 몇 대인가요?",
+                placeholder: "예: 15",
+            },
+            {
+                id: "보호계전기대수", type: "number",
+                ask: "보호계전기 정정 대상은 몇 대인가요?",
+                placeholder: "예: 15",
+            },
+            {
+                id: "회로수4", type: "number",
+                ask: "전력조류 계산 대상 회로수는 몇 회로인가요?(위 회로수 + 부하설비수)",
+                placeholder: "예: 25",
+            },
+            {
+                id: "전동기대수", type: "number",
+                ask: "전동기 기동분석 대상은 몇 대인가요?",
+                hint: "해당 설비가 없으면 0을 입력하세요.",
+                placeholder: "예: 5",
+            },
+            {
+                id: "배분전반수", type: "number",
+                ask: "아크플래쉬 평가 대상 배ㆍ분전반은 몇 면인가요?",
+                hint: "해당 설비가 없으면 0을 입력하세요.",
+                placeholder: "예: 10",
+            },
+            {
+                id: "접지설계개소수", type: "number",
+                ask: "접지 설계 대상은 몇 개소인가요?",
+                placeholder: "예: 1",
+            },
+            {
+                id: "회로수8", type: "number",
+                ask: "고조파 분석 대상 회로수는 몇 회로인가요?(위 고장전류 계산 회로수 + 고조파발생원수)",
+                hint: "해당 설비가 없으면 0을 입력하세요.",
+                placeholder: "예: 22",
+            },
+            {
+                id: "계전요소수", type: "number",
+                ask: "계전요소수는 몇 개인가요?",
+                hint: "계전요소수가 5개 이상이면 보정계수가 올라가요.",
+                placeholder: "예: 6",
+            },
+            {
+                id: "과업기간일수", type: "number",
+                ask: "과업 수행 기간은 며칠인가요?",
+                hint: "착수일로부터 며칠 안에 끝내야 하는지를 과업지시서 예정공정표에 넣어드릴게요.",
+                placeholder: "예: 90",
+            },
+        ];
+
         function buildRoadEngineInput(a) {
             const 단순단계 = a.단계 === "타당성조사";
             const base = {
@@ -3434,6 +3652,54 @@
                 }),
                 fileSuffix: "농촌공간재구조화_시행계획",
             },
+            electricalEngineeringDiagnosis: {
+                label: "전기설비 엔지니어링 - 전기설비진단",
+                설명: "전력케이블ㆍGISㆍ변압기ㆍ차단기ㆍ보호계전기 등 전기설비의 열화ㆍ손상 상태를 사전에 진단하는 용역. 전력계통분석(계산ㆍ해석 중심)과는 업무 성격이 완전히 달라 품목도 별도로 등록돼 있음.",
+                questions: ELECTRICAL_ENGINEERING_DIAGNOSIS_QUESTIONS,
+                calcFn: calculateElectricalEngineeringDiagnosisFee,
+                genFn: generateElectricalEngineeringDiagnosisDocuments,
+                previewFn: previewElectricalEngineeringDiagnosisDirective,
+                buildCalcInput: (a) => ({
+                    개소수: a.개소수 || 0, 회로수: a.회로수 || 0, BAY수: a.BAY수 || 0, 변압기수: a.변압기수 || 0,
+                    차단기수: a.차단기수 || 0, 보호계전기수: a.보호계전기수 || 0, CT수: a.CT수 || 0, PT수: a.PT수 || 0,
+                    피뢰서지흡수기수: a.피뢰서지흡수기수 || 0, 피뢰설비개소수: a.피뢰설비개소수 || 0,
+                    커패시터대수: a.커패시터대수 || 0, 접지설비개소수: a.접지설비개소수 || 0,
+                    비상발전기대수: a.비상발전기대수 || 0, 전력품질개소수: a.전력품질개소수 || 0, 회전기대수: a.회전기대수 || 0,
+                    설비전압: a.설비전압 || 0, 환경조건: a.환경조건 || "일반", 계전기종류: a.계전기종류 || "아날로그",
+                    계전요소수: a.계전요소수 || 0,
+                }),
+                buildGenInput: (a) => ({
+                    용역명: a.용역명, 발주기관명: a.발주기관명, 과업대상지: a.과업대상지, 과업기간일수: a.과업기간일수,
+                    개소수: a.개소수 || 0, 회로수: a.회로수 || 0, BAY수: a.BAY수 || 0, 변압기수: a.변압기수 || 0,
+                    차단기수: a.차단기수 || 0, 보호계전기수: a.보호계전기수 || 0, CT수: a.CT수 || 0, PT수: a.PT수 || 0,
+                    피뢰서지흡수기수: a.피뢰서지흡수기수 || 0, 피뢰설비개소수: a.피뢰설비개소수 || 0,
+                    커패시터대수: a.커패시터대수 || 0, 접지설비개소수: a.접지설비개소수 || 0,
+                    비상발전기대수: a.비상발전기대수 || 0, 전력품질개소수: a.전력품질개소수 || 0, 회전기대수: a.회전기대수 || 0,
+                    설비전압: a.설비전압 || 0, 환경조건: a.환경조건 || "일반", 계전기종류: a.계전기종류 || "아날로그",
+                    계전요소수: a.계전요소수 || 0,
+                }),
+                fileSuffix: "전기설비진단",
+            },
+            electricalEngineeringSystemAnalysis: {
+                label: "전기설비 엔지니어링 - 전력계통분석",
+                설명: "고장전류ㆍ단락용량ㆍ보호협조ㆍ아크플래쉬ㆍ접지설계ㆍ고조파 등 전력계통을 해석적으로 분석하는 용역. 전기설비진단(현장 측정 중심)과는 업무 성격이 완전히 달라 품목도 별도로 등록돼 있음.",
+                questions: ELECTRICAL_ENGINEERING_SYSTEM_ANALYSIS_QUESTIONS,
+                calcFn: calculateElectricalEngineeringSystemAnalysisFee,
+                genFn: generateElectricalEngineeringSystemAnalysisDocuments,
+                previewFn: previewElectricalEngineeringSystemAnalysisDirective,
+                buildCalcInput: (a) => ({
+                    회로수1: a.회로수1 || 0, 계전기대수: a.계전기대수 || 0, 보호계전기대수: a.보호계전기대수 || 0,
+                    회로수4: a.회로수4 || 0, 전동기대수: a.전동기대수 || 0, 배분전반수: a.배분전반수 || 0,
+                    접지설계개소수: a.접지설계개소수 || 0, 회로수8: a.회로수8 || 0, 계전요소수: a.계전요소수 || 0,
+                }),
+                buildGenInput: (a) => ({
+                    용역명: a.용역명, 발주기관명: a.발주기관명, 과업대상지: a.과업대상지, 과업기간일수: a.과업기간일수,
+                    회로수1: a.회로수1 || 0, 계전기대수: a.계전기대수 || 0, 보호계전기대수: a.보호계전기대수 || 0,
+                    회로수4: a.회로수4 || 0, 전동기대수: a.전동기대수 || 0, 배분전반수: a.배분전반수 || 0,
+                    접지설계개소수: a.접지설계개소수 || 0, 회로수8: a.회로수8 || 0, 계전요소수: a.계전요소수 || 0,
+                }),
+                fileSuffix: "전력계통분석",
+            },
         };
 
         // 목록 폴백 화면("아래 목록에서 골라주세요")을 분야별로 묶어서 보여주기 위한 순서표 —
@@ -3463,7 +3729,7 @@
             // 그 분야명 하나를 label로 써서 소속 품셈을 전부 묶는다(기존처럼 세부 서비스명으로
             // 잘게 쪼개지 않음). "농림"이 그 첫 사례.
             { label: "농림", keys: ["ruralMaintenance", "ruralRestructuringBasic", "ruralRestructuringImplementation", "mountainHazardReview"] },
-            { label: "정보통신", keys: ["smartGreenIndustrialComplex"] },
+            { label: "정보통신", keys: ["smartGreenIndustrialComplex", "electricalEngineeringDiagnosis", "electricalEngineeringSystemAnalysis"] },
         ];
 
         let currentService = null;

@@ -29,6 +29,7 @@ const ruralRestructuringCalc = require("./serviceBlueprint/ruralRestructuring/ca
 const ruralMaintenanceCalc = require("./serviceBlueprint/ruralMaintenance/calc.js");
 const mountainHazardReviewCalc = require("./serviceBlueprint/mountainHazardReview/calc.js");
 const smartGreenIndustrialComplexCalc = require("./serviceBlueprint/smartGreenIndustrialComplex/calc.js");
+const electricalEngineeringCalc = require("./serviceBlueprint/electricalEngineering/calc.js");
 // 서식 라이브러리는 exceljs를 직접 require하지 않아(빌더 함수들이 워크북이 아니라
 // 이미 만들어진 워크시트만 건드린다) 배포 시 "소스코드 분석" 단계에 영향이 없다 — 최상단에서
 // 바로 불러와도 안전하다(exceljs 자체의 지연 로딩은 build*Excel 함수 안에서 그대로 유지).
@@ -300,6 +301,8 @@ const DIRECTIVE_TEMPLATE_RESOLVERS = {
   ruralMaintenance: { folder: "ruralMaintenance", assert: (d) => assertRuralMaintenanceInput(d) },
   mountainHazardReview: { folder: "mountainHazardReview", assert: (d) => assertMountainHazardReviewInput(d) },
   smartGreenIndustrialComplex: { folder: "smartGreenIndustrialComplex" },
+  electricalEngineeringDiagnosis: { folder: "electricalEngineering", assert: (d) => assertElectricalEngineeringInput(d, "diagnosis") },
+  electricalEngineeringSystemAnalysis: { folder: "electricalEngineering", assert: (d) => assertElectricalEngineeringInput(d, "systemAnalysis") },
 };
 
 exports.draftParagraphEdit = onCall(
@@ -10877,6 +10880,446 @@ async function prepareRuralRestructuringImplementationItem(rawInput) {
   return prepareRuralRestructuringItem("implementation", rawInput);
 }
 
+// ============================================================================
+// 65. 전기설비 엔지니어링 (electricalEngineering) — variant "diagnosis"(제2장 전기설비진단) /
+// "systemAnalysis"(제3장 전력계통분석). 두 variant가 폴더 하나(electricalEngineering)를
+// 공유하되 카탈로그에는 별도 품목 2개로 노출한다(ruralRestructuring과 같은 구조).
+// 이 바구니엔 "조정항목(사후 수량 보정)"이 필요 없어 ruralRestructuring보다 단순하게
+// criteriaResult → labor 한 번으로 바로 끝낸다.
+// ============================================================================
+const ELECTRICAL_ENGINEERING_SECTOR_COL = 3; // 노임단가표 "전기" 열(VLOOKUP 열번호) — electricalEngineeringCalc.WAGE_FIELD와 일치
+const ELECTRICAL_ENGINEERING_FACTOR_SHEET = "6.보정계수·환산계수 산출";
+const ELECTRICAL_ENGINEERING_INSURANCE_SHEET = "9.엔지니어링공제비";
+const ELECTRICAL_ENGINEERING_VARIANT_LABEL = { diagnosis: "전기설비진단", systemAnalysis: "전력계통분석" };
+const ELECTRICAL_ENGINEERING_DIAGNOSIS_N_LABELS = {
+  2: "개소수", 3: "회로수", 4: "BAY수", 5: "변압기수", 6: "차단기수", 7: "보호계전기수",
+  8: "CT수", 9: "PT수", 10: "피뢰서지흡수기수", 11: "피뢰설비개소수", 12: "커패시터대수",
+  13: "접지설비개소수", 14: "비상발전기대수", 15: "전력품질개소수", 16: "회전기대수",
+};
+const ELECTRICAL_ENGINEERING_SYSTEM_ANALYSIS_N_LABELS = {
+  1: "회로수(변압기ㆍ케이블ㆍ전동기ㆍ발전기)", 2: "계전기대수", 3: "보호계전기대수",
+  4: "회로수(부하설비 포함)", 5: "전동기대수", 6: "배ㆍ분전반수", 7: "개소수(접지설계 대상)",
+  8: "회로수(고조파발생원 포함)",
+};
+
+function assertElectricalEngineeringInput(data, variant) {
+  const d = data || {};
+  const num = (v) => Math.max(0, Number(v) || 0);
+  const rates = d.rates ? d.rates : {};
+
+  if (variant === "diagnosis") {
+    return {
+      variant,
+      N: {
+        2: num(d.개소수), 3: num(d.회로수), 4: num(d.BAY수), 5: num(d.변압기수),
+        6: num(d.차단기수), 7: num(d.보호계전기수), 8: num(d.CT수), 9: num(d.PT수),
+        10: num(d.피뢰서지흡수기수), 11: num(d.피뢰설비개소수), 12: num(d.커패시터대수),
+        13: num(d.접지설비개소수), 14: num(d.비상발전기대수), 15: num(d.전력품질개소수),
+        16: num(d.회전기대수),
+      },
+      설비전압: num(d.설비전압),
+      환경조건: d.환경조건 || "일반",
+      계전기종류: d.계전기종류 || "아날로그",
+      계전요소수: num(d.계전요소수),
+      rates,
+    };
+  }
+  if (variant === "systemAnalysis") {
+    return {
+      variant,
+      N: {
+        1: num(d.회로수1), 2: num(d.계전기대수), 3: num(d.보호계전기대수), 4: num(d.회로수4),
+        5: num(d.전동기대수), 6: num(d.배분전반수), 7: num(d.접지설계개소수), 8: num(d.회로수8),
+      },
+      계전요소수: num(d.계전요소수),
+      rates,
+    };
+  }
+  throw new HttpsError("invalid-argument", `알 수 없는 variant입니다: ${variant}`);
+}
+
+async function runElectricalEngineeringCalculation(variant, input) {
+  const db = admin.firestore();
+  const [criteriaRows, wageByGrade] = await Promise.all([
+    electricalEngineeringCalc.fetchCriteriaRows(db, variant),
+    electricalEngineeringCalc.fetchWageByGrade(db),
+  ]);
+  const criteriaResult = electricalEngineeringCalc.computeCriteriaResult(variant, criteriaRows, input);
+  const labor = electricalEngineeringCalc.computeLaborCost(criteriaResult, wageByGrade);
+  const statement = environmentCalc.computeStatement(labor.직접인건비, input.rates);
+  return { criteriaRows, wageByGrade, criteriaResult, labor, statement };
+}
+
+function electricalEngineeringTechnicalRows(labor, criteriaRows) {
+  return labor.rows
+    .map((r, i) => ({
+      업무구분: r.업무구분, 세부항목: r.세부항목, 단위: r.단위, grades: r.grades, 기간: r.기간, 계: r.계,
+      정의: criteriaRows[i] && criteriaRows[i].정의,
+    }))
+    .filter((r) => r.계 > 0);
+}
+
+// criteriaResult(calc.js)에 이미 적용배율·비고(실제로 적용된 보정계수 설명)가 들어있으므로
+// 여기서 다시 계산하지 않고 그대로 가져다 쓴다.
+function electricalEngineeringFactorRows(criteriaRows, criteriaResult) {
+  return criteriaRows.map((row, i) => {
+    const entry = {
+      업무구분: `${row.업무구분}${row.세부항목 ? ` - ${row.세부항목}` : ""}`,
+      적용배율: criteriaResult[i].적용배율,
+      비고: criteriaResult[i].비고,
+    };
+    electricalEngineeringCalc.GRADES.forEach((g) => {
+      entry[`기준_${g}`] = row.grades[g] || "";
+      entry[`최종_${g}`] = criteriaResult[i].grades[g] || "";
+    });
+    return entry;
+  });
+}
+
+async function buildElectricalEngineeringExcel(variant, {
+  용역명, 발주기관명, 과업대상지, 과업기간표시,
+  input, criteriaRows, wageByGrade, criteriaResult, labor, statement,
+}) {
+  const ExcelJS = require("exceljs");
+
+  const factorRows = electricalEngineeringFactorRows(criteriaRows, criteriaResult);
+
+  const N_LABELS = variant === "diagnosis" ? ELECTRICAL_ENGINEERING_DIAGNOSIS_N_LABELS : ELECTRICAL_ENGINEERING_SYSTEM_ANALYSIS_N_LABELS;
+  const nEntries = Object.entries(input.N)
+    .filter(([, v]) => Number(v) > 0)
+    .map(([code, v]) => ({ 항목: N_LABELS[code] || `환산계수${code}`, 값: `${v}개` }));
+
+  const 사업조건 = variant === "diagnosis"
+    ? [
+        { 항목: "설비전압", 값: `${input.설비전압.toLocaleString("ko-KR")}kV` },
+        { 항목: "환경조건", 값: input.환경조건 },
+        { 항목: "계전기종류", 값: input.계전기종류 },
+        { 항목: "계전요소수", 값: `${input.계전요소수}개` },
+        ...nEntries,
+      ]
+    : [
+        { 항목: "계전요소수", 값: `${input.계전요소수}개` },
+        ...nEntries,
+      ];
+
+  const 적용계수 = variant === "diagnosis"
+    ? [
+        { 항목: "보정계수(환경조건)", 값: electricalEngineeringCalc.resolveEnvironmentFactor(input.환경조건) },
+        { 항목: "보정계수(계전기종류)", 값: electricalEngineeringCalc.resolveRelayTypeFactor(input.계전기종류) },
+        { 항목: "보정계수(계전요소수)", 값: electricalEngineeringCalc.resolveRelayElementFactorCh2(input.계전요소수) },
+        { 항목: "보정계수(설비전압)", 값: electricalEngineeringCalc.resolveVoltageFactor(input.설비전압) },
+      ]
+    : [
+        { 항목: "보정계수(계전요소수)", 값: electricalEngineeringCalc.resolveRelayElementFactorCh3(input.계전요소수) },
+      ];
+  const 과업별시작행 = excelLib.factorSheetTaskStartRow(사업조건.length, 적용계수.length);
+
+  const laborItems = criteriaRows.map((row, i) => ({
+    업무구분: `${row.업무구분}${row.세부항목 ? ` - ${row.세부항목}` : ""}`,
+    단위: row.단위,
+    기간: labor.rows[i].기간 || 1,
+    counts: row.grades,
+    적용배율: excelLib.formulaCell(`'${ELECTRICAL_ENGINEERING_FACTOR_SHEET}'!B${과업별시작행 + i}`, factorRows[i].적용배율),
+  }));
+  const { rows: eeLaborRows, 직접인건비 } = excelLib.buildLaborRows(laborItems, electricalEngineeringCalc.GRADES, wageByGrade, ELECTRICAL_ENGINEERING_SECTOR_COL);
+  const eeMoneyCol = excelLib.gradeColLetter(electricalEngineeringCalc.GRADES.length + 3);
+  const laborRange = `${eeMoneyCol}3:${eeMoneyCol}${2 + laborItems.length}`;
+
+  const { rates } = statement;
+  const byType = Object.fromEntries(statement.rows.map((r) => [r.공종, r.금액]));
+  const 직접경비 = rates.직접경비;
+  const 제경비 = byType["제경비"];
+  const 기술료 = byType["기술료"];
+  const 소계 = 직접인건비 + 직접경비 + 제경비 + 기술료;
+  const 손해공제비기본값 = byType["손해공제비"];
+  const 합계 = 소계 + 손해공제비기본값;
+  const 부가세 = byType["부가가치세"];
+  const 총용역비 = statement.도급예정액;
+
+  const today = new Date();
+  const 연도 = `${today.getFullYear()}년`;
+  const 작성연월 = `${today.getFullYear()}년 ${today.getMonth() + 1}월`;
+
+  const wb = new ExcelJS.Workbook();
+
+  excelLib.buildCoverPageSheet(wb.addWorksheet("1.설계표지"), { 연도, 용역명, 발주기관명 });
+
+  excelLib.buildSummarySheet(wb.addWorksheet("2.갑지"), {
+    용역명,
+    작성연월,
+    사업위치: 과업대상지,
+    사업개요: [`전기설비 엔지니어링(${ELECTRICAL_ENGINEERING_VARIANT_LABEL[variant]}) 용역(세부내역 7.경비·산출내역서 참조)`],
+    사업기간: 과업기간표시,
+    총용역비: excelLib.formulaCell("'3.총괄'!K22", 총용역비),
+    순용역비: excelLib.formulaCell("'3.총괄'!K18", 합계),
+    부가가치세: excelLib.formulaCell("'3.총괄'!K20", 부가세),
+    발주기관명,
+  });
+
+  excelLib.buildOverallSheet(wb.addWorksheet("3.총괄"), {
+    용역명,
+    rows: [
+      { label: "1. 직접인건비", 노무비: excelLib.formulaCell(`SUM('5.투입인원수 산정'!${laborRange})`, 직접인건비), 합계금액: excelLib.formulaCell("F4", 직접인건비) },
+      { label: "2. 직접경비", 경비금액: excelLib.formulaCell("'7.경비'!F6", 직접경비), 합계금액: excelLib.formulaCell("J6", 직접경비) },
+      { label: "3. 제경비", 합계금액: excelLib.formulaCell("K4*110/100", 제경비), 비고: `직접인건비×${rates.제경비율}%` },
+      { label: "4. 기술료", 합계금액: excelLib.formulaCell("(K4+K8)*20/100", 기술료), 비고: `(직접인건비+제경비)×${rates.기술료율}%` },
+      { label: "소   계", 합계금액: excelLib.formulaCell("SUM(K4:K10)", 소계), bold: true },
+      { label: "5. 손해배상공제료", 합계금액: excelLib.formulaCell(`'${ELECTRICAL_ENGINEERING_INSURANCE_SHEET}'!B5`, 손해공제비기본값), 비고: "엔지니어링공제조합 견적 반영" },
+      { label: "6. 절   사", 합계금액: 0, 비고: "미적용(정책 미정)" },
+      { label: "합   계", 합계금액: excelLib.formulaCell("SUM(K12:K16)", 합계), bold: true },
+      { label: "7. 부가가치세", 합계금액: excelLib.formulaCell("K18*10/100", 부가세), 비고: `합계×${rates.부가세율}%` },
+      { label: "총 용 역 비", 합계금액: excelLib.formulaCell("K18+K20", 총용역비), bold: true },
+    ],
+  });
+
+  const unitPriceItemDefs = criteriaResult.map((row, i) => ({
+    품목명: `${row.업무구분} ${row.세부항목 || ""}`.trim(),
+    기간: labor.rows[i].기간 || 1,
+    등급별: electricalEngineeringCalc.GRADES.filter((g) => row.grades[g] > 0).map((g) => ({
+      등급: g,
+      인원: excelLib.formulaCell(laborSheetCellRef(electricalEngineeringCalc.GRADES, g, i), row.grades[g]),
+    })),
+  }));
+  excelLib.buildUnitPriceListSheet(wb.addWorksheet("4.일위대가"), {
+    items: excelLib.buildUnitPriceItems(unitPriceItemDefs, wageByGrade, ELECTRICAL_ENGINEERING_SECTOR_COL),
+  });
+
+  const laborSheet = wb.addWorksheet("5.투입인원수 산정");
+  excelLib.buildLaborEstimateSheet(laborSheet, { GRADES: electricalEngineeringCalc.GRADES, rows: eeLaborRows });
+  excelLib.embedReferenceImages(wb, laborSheet, {
+    buffers: readCriteriaImages("electricalEngineering", "투입인원수_산정기준", variant),
+    startCol: nextFreeCol(laborSheet), row: 0, width: 420, height: 594,
+  });
+
+  const factorSheet = wb.addWorksheet(ELECTRICAL_ENGINEERING_FACTOR_SHEET);
+  const factorSheetResult = excelLib.buildFactorSheet(factorSheet, {
+    사업조건,
+    적용계수,
+    과업별적용: {
+      columns: [
+        { key: "업무구분", type: "name", header: "업 무 구 분" },
+        { key: "적용배율", type: "qty", header: "적용배율" },
+        { key: "비고", type: "note", header: "비 고" },
+        ...electricalEngineeringCalc.GRADES.map((g) => ({ key: `기준_${g}`, type: "qty", header: `${g}\n(기준)` })),
+        ...electricalEngineeringCalc.GRADES.map((g) => ({ key: `최종_${g}`, type: "qty", header: `${g}\n(최종)` })),
+      ],
+      rows: factorRows,
+    },
+  });
+  if (factorSheetResult.과업별시작행 !== 과업별시작행) {
+    throw new Error(`"5.투입인원수 산정"이 참조한 행(${과업별시작행})과 실제 "${ELECTRICAL_ENGINEERING_FACTOR_SHEET}" 레이아웃이 어긋났다.`);
+  }
+  excelLib.embedReferenceImages(wb, factorSheet, {
+    buffers: readCriteriaImages("electricalEngineering", "환산계수_보정계수", variant),
+    startCol: nextFreeCol(factorSheet), row: 0, width: 420, height: 594,
+  });
+
+  excelLib.buildListSheet(wb.addWorksheet("7.경비"), {
+    title: "단   가   산   출   서",
+    columns: [
+      { key: "항목", type: "name", header: "항 목" },
+      { key: "산출내역", type: "spec", header: "산 출 내 역", width: 32 },
+      { key: "수량", type: "qty", header: "수 량" },
+      { key: "단위", type: "unit", header: "단 위" },
+      { key: "단가", type: "amount", header: "단 가" },
+      { key: "금액", type: "amount", header: "금 액" },
+    ],
+    rows: buildDirectExpenseRows(직접경비, ["제출도서 인쇄비", "시험장비 운반비", "현장측정 경비"]),
+    totalColumns: ["금액"],
+  });
+
+  const wageTable = await environmentCalc.fetchWageTableRows(admin.firestore());
+  const wageSheet = wb.addWorksheet("8.노임단가");
+  excelLib.buildListSheet(wageSheet, {
+    title: "노   임   단   가",
+    columns: [
+      { key: "직종명", type: "name", header: "직 종 명", width: 14 },
+      ...["기계설비", "전기", "정보통신", "건설", "환경", "원자력", "기타"].map((f) => ({ key: f, type: "amount", header: f, width: 12 })),
+    ],
+    rows: wageTable,
+    totalColumns: [],
+  });
+  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 10, row: 0, width: 480, height: 679 });
+
+  excelLib.buildEngineeringInsuranceSheet(wb.addWorksheet(ELECTRICAL_ENGINEERING_INSURANCE_SHEET), { 견적액: 손해공제비기본값 });
+
+  wb.eachSheet((ws) => excelLib.applyCleanPrintFrame(ws));
+
+  return Buffer.from(await wb.xlsx.writeBuffer());
+}
+
+async function buildElectricalEngineeringDirective(variant, { 용역명, 발주기관명, 과업대상지, 과업기간표시, 추가요구사항, 문단수정 }) {
+  const templatePath = path.join(__dirname, "serviceBlueprint", "electricalEngineering", "templates", `directive_${variant}.hwpx`);
+  const zip = await JSZip.loadAsync(fs.readFileSync(templatePath));
+  const sectionNames = Object.keys(zip.files).filter((n) => /^Contents\/section\d+\.xml$/i.test(n));
+
+  const today = new Date().toISOString().slice(0, 10);
+  const valueByToken = {
+    "용역명": 용역명,
+    "날짜": today,
+    "발주기관명": 발주기관명,
+    "과업대상지": 과업대상지,
+    "과업기간": 과업기간표시,
+  };
+
+  for (const name of sectionNames) {
+    let xml = await zip.file(name).async("string");
+    xml = applyParagraphEdits(xml, 문단수정);
+    xml = applyGenericExtraClauses(xml, 추가요구사항);
+    xml = xml.replace(/\{\{([^}]+)\}\}/g, (m, token) => {
+      const value = valueByToken[token.trim()];
+      return value != null ? escapeXml(value) : m;
+    });
+    zip.file(name, xml);
+  }
+
+  return zip.generateAsync({ type: "nodebuffer" });
+}
+
+function makeElectricalEngineeringService(variant, suffix) {
+  const calcFnName = `calculateElectricalEngineering${suffix}Fee`;
+  exports[calcFnName] = onCall({ memory: "256MiB", timeoutSeconds: 30 }, async (request) => {
+    const uid = request.auth && request.auth.uid;
+    if (!uid) throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
+
+    const input = assertElectricalEngineeringInput(request.data, variant);
+    const { criteriaRows, labor, statement } = await runElectricalEngineeringCalculation(variant, input);
+    return {
+      technicalRows: electricalEngineeringTechnicalRows(labor, criteriaRows),
+      직접인건비: labor.직접인건비, statement,
+    };
+  });
+
+  const genFnName = `generateElectricalEngineering${suffix}Documents`;
+  exports[genFnName] = onCall({ memory: "512MiB", timeoutSeconds: 60 }, async (request) => {
+    const uid = request.auth && request.auth.uid;
+    if (!uid) throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
+
+    const data = request.data || {};
+    const 용역명 = String(data.용역명 || "").trim();
+    const 발주기관명 = String(data.발주기관명 || "").trim();
+    const 과업대상지 = String(data.과업대상지 || "").trim();
+    const 과업기간일수 = Number(data.과업기간일수);
+    if (!용역명 || !발주기관명 || !과업대상지) {
+      throw new HttpsError("invalid-argument", "용역명·발주기관명·과업대상지를 모두 입력해주세요.");
+    }
+    if (!Number.isFinite(과업기간일수) || 과업기간일수 <= 0) {
+      throw new HttpsError("invalid-argument", "과업기간(일수)을 올바르게 입력해주세요.");
+    }
+
+    const input = assertElectricalEngineeringInput(data, variant);
+    const { criteriaRows, wageByGrade, criteriaResult, labor, statement } = await runElectricalEngineeringCalculation(variant, input);
+    await consumeGeneration(uid);
+
+    const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
+    const 추가요구사항 = sanitizeExtraClauses(data.추가요구사항);
+    const 문단수정 = sanitizeParagraphEdits(data.문단수정);
+    const [xlsxBuf, hwpxBuf] = await Promise.all([
+      buildElectricalEngineeringExcel(variant, { 용역명, 발주기관명, 과업대상지, 과업기간표시, input, criteriaRows, wageByGrade, criteriaResult, labor, statement }),
+      buildElectricalEngineeringDirective(variant, { 추가요구사항, 문단수정, 용역명, 발주기관명, 과업대상지, 과업기간표시 }),
+    ]);
+
+    return {
+      fileBaseName: 용역명,
+      도급예정액: statement.도급예정액,
+      statement,
+      xlsxBase64: xlsxBuf.toString("base64"),
+      hwpxBase64: hwpxBuf.toString("base64"),
+    };
+  });
+
+  const previewFnName = `previewElectricalEngineering${suffix}Directive`;
+  exports[previewFnName] = onCall({ memory: "256MiB", timeoutSeconds: 30 }, async (request) => {
+    const uid = request.auth && request.auth.uid;
+    if (!uid) throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
+
+    const data = request.data || {};
+    const 용역명 = String(data.용역명 || "").trim();
+    const 발주기관명 = String(data.발주기관명 || "").trim();
+    const 과업대상지 = String(data.과업대상지 || "").trim();
+    const 과업기간일수 = Number(data.과업기간일수);
+    if (!용역명 || !발주기관명 || !과업대상지) {
+      throw new HttpsError("invalid-argument", "용역명·발주기관명·과업대상지를 모두 입력해주세요.");
+    }
+    if (!Number.isFinite(과업기간일수) || 과업기간일수 <= 0) {
+      throw new HttpsError("invalid-argument", "과업기간(일수)을 올바르게 입력해주세요.");
+    }
+
+    const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
+    const 추가요구사항 = sanitizeExtraClauses(data.추가요구사항);
+    const 문단수정 = sanitizeParagraphEdits(data.문단수정);
+    const hwpxBuf = await buildElectricalEngineeringDirective(variant, { 추가요구사항, 문단수정, 용역명, 발주기관명, 과업대상지, 과업기간표시 });
+    return { previewText: await extractReadableText(hwpxBuf) };
+  });
+}
+
+makeElectricalEngineeringService("diagnosis", "Diagnosis");
+makeElectricalEngineeringService("systemAnalysis", "SystemAnalysis");
+
+async function prepareElectricalEngineeringItem(variant, rawInput) {
+  const input = assertElectricalEngineeringInput(rawInput, variant);
+  const { criteriaRows, wageByGrade, criteriaResult, labor } = await runElectricalEngineeringCalculation(variant, input);
+  const rows = criteriaRows.map((row, i) => ({
+    업무구분: `${row.업무구분}${row.세부항목 ? ` - ${row.세부항목}` : ""}`,
+    단위: row.단위,
+    기간: labor.rows[i].기간 || 1,
+    기준grades: row.grades,
+    grades: criteriaResult[i].grades,
+    적용배율: criteriaResult[i].적용배율,
+    비고: criteriaResult[i].비고,
+  }));
+  const unitPriceItemDefs = criteriaResult.map((row, i) => ({
+    품목명: `${row.업무구분} ${row.세부항목 || ""}`.trim(),
+    기간: labor.rows[i].기간 || 1,
+    등급별: electricalEngineeringCalc.GRADES.filter((g) => row.grades[g] > 0).map((g) => ({ 등급: g, 인원: row.grades[g] })),
+  }));
+  const N_LABELS = variant === "diagnosis" ? ELECTRICAL_ENGINEERING_DIAGNOSIS_N_LABELS : ELECTRICAL_ENGINEERING_SYSTEM_ANALYSIS_N_LABELS;
+  const nEntries = Object.entries(input.N)
+    .filter(([, v]) => Number(v) > 0)
+    .map(([code, v]) => ({ 항목: N_LABELS[code] || `환산계수${code}`, 값: `${v}개` }));
+  const 사업조건 = variant === "diagnosis"
+    ? [
+        { 항목: "설비전압", 값: `${input.설비전압.toLocaleString("ko-KR")}kV` },
+        { 항목: "환경조건", 값: input.환경조건 },
+        { 항목: "계전기종류", 값: input.계전기종류 },
+        { 항목: "계전요소수", 값: `${input.계전요소수}개` },
+        ...nEntries,
+      ]
+    : [
+        { 항목: "계전요소수", 값: `${input.계전요소수}개` },
+        ...nEntries,
+      ];
+  const 적용계수 = variant === "diagnosis"
+    ? [
+        { 항목: "보정계수(환경조건)", 값: electricalEngineeringCalc.resolveEnvironmentFactor(input.환경조건) },
+        { 항목: "보정계수(계전기종류)", 값: electricalEngineeringCalc.resolveRelayTypeFactor(input.계전기종류) },
+        { 항목: "보정계수(계전요소수)", 값: electricalEngineeringCalc.resolveRelayElementFactorCh2(input.계전요소수) },
+        { 항목: "보정계수(설비전압)", 값: electricalEngineeringCalc.resolveVoltageFactor(input.설비전압) },
+      ]
+    : [
+        { 항목: "보정계수(계전요소수)", 값: electricalEngineeringCalc.resolveRelayElementFactorCh3(input.계전요소수) },
+      ];
+  return {
+    key: `electricalEngineering${variant === "diagnosis" ? "Diagnosis" : "SystemAnalysis"}`,
+    label: `전기설비 엔지니어링 - ${ELECTRICAL_ENGINEERING_VARIANT_LABEL[variant]}`,
+    GRADES: electricalEngineeringCalc.GRADES, SECTOR_COL: ELECTRICAL_ENGINEERING_SECTOR_COL, wageKeyByGrade: {}, wageByGrade,
+    rows,
+    사업조건,
+    적용계수,
+    unitPriceItemDefs,
+    직접인건비: labor.직접인건비,
+    직접경비: (input.rates && input.rates.직접경비) ?? 5000000,
+    설명: `전기설비 엔지니어링 ${ELECTRICAL_ENGINEERING_VARIANT_LABEL[variant]} 용역`,
+    referenceImages: { basketFolder: "electricalEngineering", variant },
+  };
+}
+async function prepareElectricalEngineeringDiagnosisItem(rawInput) {
+  return prepareElectricalEngineeringItem("diagnosis", rawInput);
+}
+async function prepareElectricalEngineeringSystemAnalysisItem(rawInput) {
+  return prepareElectricalEngineeringItem("systemAnalysis", rawInput);
+}
+
 const COMBINED_ADAPTERS = {
   environment: prepareEnvironmentItem,
   traffic: prepareTrafficItem,
@@ -10903,6 +11346,8 @@ const COMBINED_ADAPTERS = {
   ruralMaintenance: prepareRuralMaintenanceItem,
   ruralRestructuringBasic: prepareRuralRestructuringBasicItem,
   ruralRestructuringImplementation: prepareRuralRestructuringImplementationItem,
+  electricalEngineeringDiagnosis: prepareElectricalEngineeringDiagnosisItem,
+  electricalEngineeringSystemAnalysis: prepareElectricalEngineeringSystemAnalysisItem,
 };
 
 async function runCombinedCalculation(selections) {
