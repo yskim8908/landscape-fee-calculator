@@ -134,6 +134,12 @@
         const calculateInfoCommSupervisionApartmentFee = httpsCallable(functions, "calculateInfoCommSupervisionApartmentFee");
         const generateInfoCommSupervisionApartmentDocuments = httpsCallable(functions, "generateInfoCommSupervisionApartmentDocuments");
         const previewInfoCommSupervisionApartmentDirective = httpsCallable(functions, "previewInfoCommSupervisionApartmentDirective");
+        const calculateRailwayDiagnosisSignalDiagnosisFee = httpsCallable(functions, "calculateRailwayDiagnosisSignalDiagnosisFee");
+        const generateRailwayDiagnosisSignalDiagnosisDocuments = httpsCallable(functions, "generateRailwayDiagnosisSignalDiagnosisDocuments");
+        const previewRailwayDiagnosisSignalDiagnosisDirective = httpsCallable(functions, "previewRailwayDiagnosisSignalDiagnosisDirective");
+        const calculateRailwayDiagnosisSignalPerformanceFee = httpsCallable(functions, "calculateRailwayDiagnosisSignalPerformanceFee");
+        const generateRailwayDiagnosisSignalPerformanceDocuments = httpsCallable(functions, "generateRailwayDiagnosisSignalPerformanceDocuments");
+        const previewRailwayDiagnosisSignalPerformanceDirective = httpsCallable(functions, "previewRailwayDiagnosisSignalPerformanceDirective");
         const draftAdditionalDirectiveClauses = httpsCallable(functions, "draftAdditionalDirectiveClauses");
         const draftParagraphEdit = httpsCallable(functions, "draftParagraphEdit");
         const interpretDirectiveRequest = httpsCallable(functions, "interpretDirectiveRequest");
@@ -3184,6 +3190,191 @@
             },
         ];
 
+        // ── 질문 대본 — 「철도시설 정밀진단 및 성능평가(신호제어분야) 표준품셈」(2026년 공표)
+        // 제2장 "철도시설 정밀진단". yongyeok/functions/serviceBlueprint/railwayDiagnosisSignal/
+        // calc.js(variant "diagnosis")와 1:1 대응. 환산계수가 const인 01/22번은 수량이 필요 없어
+        // 질문하지 않는다. 03/19번은 둘 다 "A=전체 정밀진단 대상설비 개수"라 질문은 한 번만
+        // 받아(id: A) buildCalcInput에서 quantitiesByRow의 "03"/"19" 양쪽에 같은 값을 넣는다.
+        const RAILWAY_DIAGNOSIS_SIGNAL_DIAGNOSIS_QUESTIONS = [
+            {
+                id: "용역명", type: "text",
+                ask: "안녕하세요. AI채팅이 철도시설 정밀진단(신호제어분야) 산출내역서와 과업지시서 작성을 도와드릴게요.\n먼저, 이번 용역의 정식 명칭이 뭔가요?",
+                hint: "과업지시서 표지와 본문에 그대로 들어갑니다.",
+                placeholder: "예: OO선 철도신호설비 정밀진단 용역",
+            },
+            {
+                id: "발주기관명", type: "text",
+                ask: "발주하시는 기관(또는 회사) 이름을 알려주세요.",
+                placeholder: "예: 국가철도공단",
+            },
+            {
+                id: "과업대상지", type: "text",
+                ask: "사업 대상지(구간) 위치를 알려주세요.",
+                placeholder: "예: OO선 OO~OO역 구간",
+            },
+            {
+                id: "S", type: "number",
+                ask: "현장조사 대상 역사 수는 몇 역인가요?",
+                hint: "S = 대상구간 역사 수(역). 품셈 02번 \"현장조사\" 항목(기준단위 3개역)에 쓰여요.",
+                placeholder: "예: 6",
+            },
+            {
+                id: "A", type: "number",
+                ask: "전체 정밀진단 대상설비 개수는 몇 개인가요?",
+                hint: "A = 전체 정밀진단 대상설비 개수(개). \"관련자료 검토\"와 \"정밀진단평가\" 두 항목에 똑같이 쓰여요.",
+                placeholder: "예: 350",
+            },
+            {
+                id: "n04", type: "number",
+                ask: "열화시험 대상설비(전원장치) 개수는 몇 개인가요?",
+                hint: "품셈 3.1.1 전원장치 열화시험 — 단위: 개",
+                placeholder: "예: 20",
+            },
+            {
+                id: "n05", type: "number",
+                ask: "열화시험 대상설비(전원장치 외) 모듈수는 몇 모듈인가요?",
+                hint: "품셈 3.1.2 전원장치 외 열화시험 — 단위: 모듈",
+                placeholder: "예: 15",
+            },
+            {
+                id: "n06", type: "number",
+                ask: "NMS/EMS조사 대상설비는 몇 대인가요?",
+                hint: "품셈 3.2 NMS/EMS조사 — 단위: 대",
+                placeholder: "예: 10",
+            },
+            {
+                id: "n07", type: "number",
+                ask: "전기적측정 대상설비(전원장치·축전지)는 몇 Cell인가요?",
+                hint: "품셈 3.3.1 전원장치(축전지) 전기적측정 — 단위: Cell",
+                placeholder: "예: 60",
+            },
+            {
+                id: "n08", type: "number",
+                ask: "전기적측정 대상설비(전원장치 외)는 몇 대인가요?",
+                hint: "품셈 3.3.2 전원장치(축전지) 외 전기적측정 — 단위: 대",
+                placeholder: "예: 25",
+            },
+            {
+                id: "n09", type: "number",
+                ask: "손실측정 대상설비는 몇 구간인가요?",
+                hint: "품셈 3.4 손실측정(광케이블 신호손실) — 단위: 구간",
+                placeholder: "예: 8",
+            },
+            {
+                id: "n10", type: "number",
+                ask: "절연저항측정 대상설비(케이블)는 몇 구간인가요?",
+                hint: "품셈 3.5.1 케이블 절연저항측정 — 단위: 구간",
+                placeholder: "예: 8",
+            },
+            {
+                id: "n11", type: "number",
+                ask: "절연저항측정 대상설비(전원장치·축전지)는 몇 Cell인가요?",
+                hint: "품셈 3.5.2 전원장치(축전지) 절연저항측정 — 단위: Cell",
+                placeholder: "예: 60",
+            },
+            {
+                id: "n12", type: "number",
+                ask: "절연저항측정 대상설비(케이블·전원장치 외)는 몇 개인가요?",
+                hint: "품셈 3.5.3 케이블, 전원장치(축전지) 외 절연저항측정 — 단위: 개",
+                placeholder: "예: 30",
+            },
+            {
+                id: "n13", type: "number",
+                ask: "강도측정 대상설비는 몇 대인가요?",
+                hint: "품셈 3.6 강도측정(선로전환기 전환력) — 단위: 대",
+                placeholder: "예: 15",
+            },
+            {
+                id: "n14", type: "number",
+                ask: "마모측정 대상설비(선로전환기)는 몇 대인가요?",
+                hint: "품셈 3.7.1 선로전환기 마모측정 — 단위: 대",
+                placeholder: "예: 15",
+            },
+            {
+                id: "n15", type: "number",
+                ask: "마모측정 대상설비(건널목 전동차단기)는 몇 개인가요?",
+                hint: "품셈 3.7.2 건널목 전동차단기 마모측정 — 단위: 개",
+                placeholder: "예: 10",
+            },
+            {
+                id: "n16", type: "number",
+                ask: "부식균열 점검 대상설비(전원장치·축전지)는 몇 Cell인가요?",
+                hint: "품셈 3.8.1 전원장치(축전지) 부식균열 — 단위: Cell",
+                placeholder: "예: 60",
+            },
+            {
+                id: "n17", type: "number",
+                ask: "부식균열 점검 대상설비(전원장치 외)는 몇 개인가요?",
+                hint: "품셈 3.8.2 전원장치(축전지) 외 부식균열 — 단위: 개",
+                placeholder: "예: 30",
+            },
+            {
+                id: "n18", type: "number",
+                ask: "누유검사 대상설비는 몇 대인가요?",
+                hint: "품셈 3.9 누유검사 — 단위: 대",
+                placeholder: "예: 10",
+            },
+            {
+                id: "L", type: "number",
+                ask: "종합평가 보고서를 작성할 구간 수는 몇 구간인가요?",
+                hint: "L = 구간 수(보고서 작성 구분 기준)",
+                placeholder: "예: 4",
+            },
+            {
+                id: "M", type: "number",
+                ask: "정밀진단 대상설비 소분류 종류수는 몇 종류인가요?",
+                hint: "M = 정밀진단 대상설비 소분류(종류수). 보수ㆍ보강 대책 수립 범위에 쓰여요.",
+                placeholder: "예: 8",
+            },
+            {
+                id: "과업기간일수", type: "number",
+                ask: "과업 수행 기간은 며칠인가요?",
+                hint: "착수일로부터 며칠 안에 끝내야 하는지를 과업지시서 예정공정표에 넣어드릴게요.",
+                placeholder: "예: 180",
+            },
+        ];
+
+        // ── 질문 대본 — 「철도시설 정밀진단 및 성능평가(신호제어분야) 표준품셈」 제3장
+        // "철도시설 성능평가". calc.js(variant "performance")와 1:1 대응. 환산계수가 const인
+        // 01/02/06/07번은 질문하지 않는다. 04/05번은 둘 다 "L=구간 수"라 질문 한 번으로 양쪽을
+        // 채운다.
+        const RAILWAY_DIAGNOSIS_SIGNAL_PERFORMANCE_QUESTIONS = [
+            {
+                id: "용역명", type: "text",
+                ask: "안녕하세요. AI채팅이 철도시설 성능평가(신호제어분야) 산출내역서와 과업지시서 작성을 도와드릴게요.\n먼저, 이번 용역의 정식 명칭이 뭔가요?",
+                hint: "과업지시서 표지와 본문에 그대로 들어갑니다.",
+                placeholder: "예: OO선 철도신호설비 성능평가 용역",
+            },
+            {
+                id: "발주기관명", type: "text",
+                ask: "발주하시는 기관(또는 회사) 이름을 알려주세요.",
+                placeholder: "예: 국가철도공단",
+            },
+            {
+                id: "과업대상지", type: "text",
+                ask: "사업 대상지(구간) 위치를 알려주세요.",
+                placeholder: "예: OO선 OO~OO역 구간",
+            },
+            {
+                id: "N", type: "number",
+                ask: "개별시설 평가 대상 전체 시험 항목 수는 몇 개인가요?",
+                hint: "N = 전체 시험 항목 수(개)",
+                placeholder: "예: 250",
+            },
+            {
+                id: "L", type: "number",
+                ask: "결과분석·종합평가 보고서를 작성할 구간 수는 몇 구간인가요?",
+                hint: "L = 구간 수(보고서 작성 구분 기준). 결과 분석/종합 평가 두 항목에 똑같이 쓰여요.",
+                placeholder: "예: 4",
+            },
+            {
+                id: "과업기간일수", type: "number",
+                ask: "과업 수행 기간은 며칠인가요?",
+                hint: "착수일로부터 며칠 안에 끝내야 하는지를 과업지시서 예정공정표에 넣어드릴게요.",
+                placeholder: "예: 120",
+            },
+        ];
+
         function buildRoadEngineInput(a) {
             const 단순단계 = a.단계 === "타당성조사";
             const base = {
@@ -3888,6 +4079,50 @@
                 }),
                 fileSuffix: "정보통신공사감리_공동주택",
             },
+            railwayDiagnosisSignalDiagnosis: {
+                label: "철도시설 정밀진단 및 성능평가(신호제어분야) - 정밀진단",
+                설명: "철도신호제어설비의 노후도·성능상태를 세부시험(절연저항측정·전기적측정·손실측정·강도측정·마모측정·부식균열점검·누유검사 등)으로 정밀진단하는 용역. 성능평가(종합 성능등급 산정 중심)와는 업무 성격이 달라 품목도 별도로 등록돼 있음.",
+                questions: RAILWAY_DIAGNOSIS_SIGNAL_DIAGNOSIS_QUESTIONS,
+                calcFn: calculateRailwayDiagnosisSignalDiagnosisFee,
+                genFn: generateRailwayDiagnosisSignalDiagnosisDocuments,
+                previewFn: previewRailwayDiagnosisSignalDiagnosisDirective,
+                buildCalcInput: (a) => ({
+                    quantitiesByRow: {
+                        "02": a.S || 0, "03": a.A || 0, "04": a.n04 || 0, "05": a.n05 || 0,
+                        "06": a.n06 || 0, "07": a.n07 || 0, "08": a.n08 || 0, "09": a.n09 || 0,
+                        "10": a.n10 || 0, "11": a.n11 || 0, "12": a.n12 || 0, "13": a.n13 || 0,
+                        "14": a.n14 || 0, "15": a.n15 || 0, "16": a.n16 || 0, "17": a.n17 || 0,
+                        "18": a.n18 || 0, "19": a.A || 0, "20": a.L || 0, "21": a.M || 0,
+                    },
+                }),
+                buildGenInput: (a) => ({
+                    용역명: a.용역명, 발주기관명: a.발주기관명, 과업대상지: a.과업대상지, 과업기간일수: a.과업기간일수,
+                    quantitiesByRow: {
+                        "02": a.S || 0, "03": a.A || 0, "04": a.n04 || 0, "05": a.n05 || 0,
+                        "06": a.n06 || 0, "07": a.n07 || 0, "08": a.n08 || 0, "09": a.n09 || 0,
+                        "10": a.n10 || 0, "11": a.n11 || 0, "12": a.n12 || 0, "13": a.n13 || 0,
+                        "14": a.n14 || 0, "15": a.n15 || 0, "16": a.n16 || 0, "17": a.n17 || 0,
+                        "18": a.n18 || 0, "19": a.A || 0, "20": a.L || 0, "21": a.M || 0,
+                    },
+                }),
+                fileSuffix: "철도신호제어_정밀진단",
+            },
+            railwayDiagnosisSignalPerformance: {
+                label: "철도시설 정밀진단 및 성능평가(신호제어분야) - 성능평가",
+                설명: "철도신호제어설비의 성능을 개별시설·구간·노선 단위로 종합평가하여 유지관리 전략을 제안하는 용역. 정밀진단(세부 측정시험 중심)과는 업무 성격이 달라 품목도 별도로 등록돼 있음.",
+                questions: RAILWAY_DIAGNOSIS_SIGNAL_PERFORMANCE_QUESTIONS,
+                calcFn: calculateRailwayDiagnosisSignalPerformanceFee,
+                genFn: generateRailwayDiagnosisSignalPerformanceDocuments,
+                previewFn: previewRailwayDiagnosisSignalPerformanceDirective,
+                buildCalcInput: (a) => ({
+                    quantitiesByRow: { "03": a.N || 0, "04": a.L || 0, "05": a.L || 0 },
+                }),
+                buildGenInput: (a) => ({
+                    용역명: a.용역명, 발주기관명: a.발주기관명, 과업대상지: a.과업대상지, 과업기간일수: a.과업기간일수,
+                    quantitiesByRow: { "03": a.N || 0, "04": a.L || 0, "05": a.L || 0 },
+                }),
+                fileSuffix: "철도신호제어_성능평가",
+            },
         };
 
         // 목록 폴백 화면("아래 목록에서 골라주세요")을 분야별로 묶어서 보여주기 위한 순서표 —
@@ -3917,7 +4152,7 @@
             // 그 분야명 하나를 label로 써서 소속 품셈을 전부 묶는다(기존처럼 세부 서비스명으로
             // 잘게 쪼개지 않음). "농림"이 그 첫 사례.
             { label: "농림", keys: ["ruralMaintenance", "ruralRestructuringBasic", "ruralRestructuringImplementation", "mountainHazardReview"] },
-            { label: "정보통신", keys: ["smartGreenIndustrialComplex", "electricalEngineeringDiagnosis", "electricalEngineeringSystemAnalysis", "infoCommSupervisionGeneral", "infoCommSupervisionApartment"] },
+            { label: "정보통신", keys: ["smartGreenIndustrialComplex", "electricalEngineeringDiagnosis", "electricalEngineeringSystemAnalysis", "infoCommSupervisionGeneral", "infoCommSupervisionApartment", "railwayDiagnosisSignalDiagnosis", "railwayDiagnosisSignalPerformance"] },
         ];
 
         let currentService = null;

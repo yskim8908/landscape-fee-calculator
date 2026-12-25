@@ -31,6 +31,7 @@ const mountainHazardReviewCalc = require("./serviceBlueprint/mountainHazardRevie
 const smartGreenIndustrialComplexCalc = require("./serviceBlueprint/smartGreenIndustrialComplex/calc.js");
 const electricalEngineeringCalc = require("./serviceBlueprint/electricalEngineering/calc.js");
 const infoCommSupervisionCalc = require("./serviceBlueprint/infoCommSupervision/calc.js");
+const railwayDiagnosisSignalCalc = require("./serviceBlueprint/railwayDiagnosisSignal/calc.js");
 // 서식 라이브러리는 exceljs를 직접 require하지 않아(빌더 함수들이 워크북이 아니라
 // 이미 만들어진 워크시트만 건드린다) 배포 시 "소스코드 분석" 단계에 영향이 없다 — 최상단에서
 // 바로 불러와도 안전하다(exceljs 자체의 지연 로딩은 build*Excel 함수 안에서 그대로 유지).
@@ -306,6 +307,8 @@ const DIRECTIVE_TEMPLATE_RESOLVERS = {
   smartGreenIndustrialComplex: { folder: "smartGreenIndustrialComplex" },
   electricalEngineeringDiagnosis: { folder: "electricalEngineering", assert: (d) => assertElectricalEngineeringInput(d, "diagnosis") },
   electricalEngineeringSystemAnalysis: { folder: "electricalEngineering", assert: (d) => assertElectricalEngineeringInput(d, "systemAnalysis") },
+  railwayDiagnosisSignalDiagnosis: { folder: "railwayDiagnosisSignal", assert: (d) => assertRailwayDiagnosisSignalInput(d, "diagnosis") },
+  railwayDiagnosisSignalPerformance: { folder: "railwayDiagnosisSignal", assert: (d) => assertRailwayDiagnosisSignalInput(d, "performance") },
 };
 
 exports.draftParagraphEdit = onCall(
@@ -11768,6 +11771,370 @@ async function prepareInfoCommSupervisionApartmentItem(rawInput) {
   return prepareInfoCommSupervisionItem("apartment", rawInput);
 }
 
+// ============================================================================
+// 68. 철도시설 정밀진단 및 성능평가(신호제어분야) (railwayDiagnosisSignal) —
+// variant "diagnosis"(제2장 정밀진단) / "performance"(제3장 성능평가). 두 variant가
+// 폴더 하나(railwayDiagnosisSignal)를 공유하되 카탈로그에는 별도 품목 2개로 노출한다
+// (infoCommSupervision과 같은 구조). 이 품셈은 보정계수가 없고 행별 환산계수(const/
+// linear/power)만 있어 조정항목(ratiosByItem)·보정계수 축 로직이 필요 없다 — input은
+// quantitiesByRow({ [row.id]: number }) 하나로 단순하다. computeLaborCost()는
+// variant가 첫 인자다(calc.js GRADES(variant) 내부 호출용, 다른 바구니와 다름).
+// ============================================================================
+const RAILWAY_DIAGNOSIS_SIGNAL_SECTOR_COL = 4; // 노임단가표 "정보통신" 열(VLOOKUP 열번호) — railwayDiagnosisSignalCalc.WAGE_FIELD와 일치
+const RAILWAY_DIAGNOSIS_SIGNAL_FACTOR_SHEET = "6.보정계수·환산계수 산출";
+const RAILWAY_DIAGNOSIS_SIGNAL_INSURANCE_SHEET = "9.엔지니어링공제비";
+const RAILWAY_DIAGNOSIS_SIGNAL_VARIANT_LABEL = { diagnosis: "정밀진단", performance: "성능평가" };
+
+function assertRailwayDiagnosisSignalInput(data, variant) {
+  const d = data || {};
+  const num = (v) => Math.max(0, Number(v) || 0);
+  const quantitiesByRow = Object.fromEntries(
+    Object.entries(d.quantitiesByRow || {}).map(([k, v]) => [k, num(v)])
+  );
+  return { variant, quantitiesByRow, rates: d.rates || {} };
+}
+
+async function runRailwayDiagnosisSignalCalculation(variant, input) {
+  const db = admin.firestore();
+  const [criteriaRows, wageByGrade] = await Promise.all([
+    railwayDiagnosisSignalCalc.fetchCriteriaRows(db, variant),
+    railwayDiagnosisSignalCalc.fetchWageByGrade(db),
+  ]);
+  const criteriaResult = railwayDiagnosisSignalCalc.computeCriteriaResult(variant, criteriaRows, input.quantitiesByRow);
+  const labor = railwayDiagnosisSignalCalc.computeLaborCost(variant, criteriaResult, wageByGrade);
+  const statement = environmentCalc.computeStatement(labor.직접인건비, input.rates);
+  return { criteriaRows, wageByGrade, criteriaResult, labor, statement };
+}
+
+// calc.js의 computeCriteriaResult() 리턴 객체 자체엔 "정의"가 없으므로(원본 criteriaRows에만
+// 있음) 여기서 인덱스로 끼워넣는다 — criteriaResult와 criteriaRows는 길이가 항상 같다(이
+// 바구니는 filterApplicableRows 같은 필터링이 없다).
+function railwayDiagnosisSignalTechnicalRows(criteriaRows, criteriaResult, labor) {
+  return criteriaResult
+    .map((r, i) => ({
+      업무구분: r.업무구분, 단위: r.단위, grades: r.grades,
+      기간: labor.rows[i].기간 || 1, 계: labor.rows[i].계 || 0,
+      정의: criteriaRows[i] && criteriaRows[i].정의,
+    }))
+    .filter((r) => r.계 > 0);
+}
+
+// criteriaResult(calc.js)에 이미 환산계수값·비고(실제 적용된 환산계수 설명)가 들어있으므로
+// 여기서 다시 계산하지 않고 그대로 가져다 쓴다.
+function railwayDiagnosisSignalFactorRows(variant, criteriaResult) {
+  const GRADES = railwayDiagnosisSignalCalc.GRADES(variant);
+  return criteriaResult.map((row) => {
+    const entry = { 업무구분: row.업무구분, 환산계수값: row.환산계수값, 비고: row.비고 };
+    GRADES.forEach((g) => { entry[`최종_${g}`] = row.grades[g] || ""; });
+    return entry;
+  });
+}
+
+async function buildRailwayDiagnosisSignalExcel(variant, {
+  용역명, 발주기관명, 과업대상지, 과업기간표시,
+  input, criteriaRows, wageByGrade, criteriaResult, labor, statement,
+}) {
+  const ExcelJS = require("exceljs");
+  const GRADES = railwayDiagnosisSignalCalc.GRADES(variant);
+
+  const factorRows = railwayDiagnosisSignalFactorRows(variant, criteriaResult);
+
+  // 사업조건 = 질문받은 수량(환산계수가 const가 아닌 행)들을 그대로 나열.
+  const 사업조건 = criteriaRows
+    .filter((row) => row.환산계수 && row.환산계수.type !== "const")
+    .map((row) => ({
+      항목: `${row.업무구분}${row.변수설명 ? ` (${row.변수설명})` : ""}`,
+      값: (input.quantitiesByRow && input.quantitiesByRow[row.id]) || 0,
+    }));
+  const 적용계수 = [];
+  const 과업별시작행 = excelLib.factorSheetTaskStartRow(사업조건.length, 적용계수.length);
+
+  const laborItems = criteriaResult.map((row, i) => ({
+    업무구분: row.업무구분,
+    단위: row.단위,
+    기간: labor.rows[i].기간 || 1,
+    counts: row.grades,
+    적용배율: excelLib.formulaCell(`'${RAILWAY_DIAGNOSIS_SIGNAL_FACTOR_SHEET}'!B${과업별시작행 + i}`, factorRows[i].환산계수값),
+  }));
+  const { rows: rdsLaborRows, 직접인건비 } = excelLib.buildLaborRows(laborItems, GRADES, wageByGrade, RAILWAY_DIAGNOSIS_SIGNAL_SECTOR_COL);
+  const rdsMoneyCol = excelLib.gradeColLetter(GRADES.length + 3);
+  const laborRange = `${rdsMoneyCol}3:${rdsMoneyCol}${2 + laborItems.length}`;
+
+  const { rates } = statement;
+  const byType = Object.fromEntries(statement.rows.map((r) => [r.공종, r.금액]));
+  const 직접경비 = rates.직접경비;
+  const 제경비 = byType["제경비"];
+  const 기술료 = byType["기술료"];
+  const 소계 = 직접인건비 + 직접경비 + 제경비 + 기술료;
+  const 손해공제비기본값 = byType["손해공제비"];
+  const 합계 = 소계 + 손해공제비기본값;
+  const 부가세 = byType["부가가치세"];
+  const 총용역비 = statement.도급예정액;
+
+  const today = new Date();
+  const 연도 = `${today.getFullYear()}년`;
+  const 작성연월 = `${today.getFullYear()}년 ${today.getMonth() + 1}월`;
+
+  const wb = new ExcelJS.Workbook();
+
+  excelLib.buildCoverPageSheet(wb.addWorksheet("1.설계표지"), { 연도, 용역명, 발주기관명 });
+
+  excelLib.buildSummarySheet(wb.addWorksheet("2.갑지"), {
+    용역명,
+    작성연월,
+    사업위치: 과업대상지,
+    사업개요: [`철도시설 ${RAILWAY_DIAGNOSIS_SIGNAL_VARIANT_LABEL[variant]}(신호제어분야) 용역(세부내역 7.경비·산출내역서 참조)`],
+    사업기간: 과업기간표시,
+    총용역비: excelLib.formulaCell("'3.총괄'!K22", 총용역비),
+    순용역비: excelLib.formulaCell("'3.총괄'!K18", 합계),
+    부가가치세: excelLib.formulaCell("'3.총괄'!K20", 부가세),
+    발주기관명,
+  });
+
+  excelLib.buildOverallSheet(wb.addWorksheet("3.총괄"), {
+    용역명,
+    rows: [
+      { label: "1. 직접인건비", 노무비: excelLib.formulaCell(`SUM('5.투입인원수 산정'!${laborRange})`, 직접인건비), 합계금액: excelLib.formulaCell("F4", 직접인건비) },
+      { label: "2. 직접경비", 경비금액: excelLib.formulaCell("'7.경비'!F6", 직접경비), 합계금액: excelLib.formulaCell("J6", 직접경비) },
+      { label: "3. 제경비", 합계금액: excelLib.formulaCell("K4*110/100", 제경비), 비고: `직접인건비×${rates.제경비율}%` },
+      { label: "4. 기술료", 합계금액: excelLib.formulaCell("(K4+K8)*20/100", 기술료), 비고: `(직접인건비+제경비)×${rates.기술료율}%` },
+      { label: "소   계", 합계금액: excelLib.formulaCell("SUM(K4:K10)", 소계), bold: true },
+      { label: "5. 손해배상공제료", 합계금액: excelLib.formulaCell(`'${RAILWAY_DIAGNOSIS_SIGNAL_INSURANCE_SHEET}'!B5`, 손해공제비기본값), 비고: "엔지니어링공제조합 견적 반영" },
+      { label: "6. 절   사", 합계금액: 0, 비고: "미적용(정책 미정)" },
+      { label: "합   계", 합계금액: excelLib.formulaCell("SUM(K12:K16)", 합계), bold: true },
+      { label: "7. 부가가치세", 합계금액: excelLib.formulaCell("K18*10/100", 부가세), 비고: `합계×${rates.부가세율}%` },
+      { label: "총 용 역 비", 합계금액: excelLib.formulaCell("K18+K20", 총용역비), bold: true },
+    ],
+  });
+
+  const unitPriceItemDefs = criteriaResult.map((row, i) => ({
+    품목명: row.업무구분,
+    기간: labor.rows[i].기간 || 1,
+    등급별: GRADES.filter((g) => row.grades[g] > 0).map((g) => ({
+      등급: g,
+      인원: excelLib.formulaCell(laborSheetCellRef(GRADES, g, i), row.grades[g]),
+    })),
+  }));
+  excelLib.buildUnitPriceListSheet(wb.addWorksheet("4.일위대가"), {
+    items: excelLib.buildUnitPriceItems(unitPriceItemDefs, wageByGrade, RAILWAY_DIAGNOSIS_SIGNAL_SECTOR_COL),
+  });
+
+  const laborSheet = wb.addWorksheet("5.투입인원수 산정");
+  excelLib.buildLaborEstimateSheet(laborSheet, { GRADES, rows: rdsLaborRows });
+  excelLib.embedReferenceImages(wb, laborSheet, {
+    buffers: readCriteriaImages("railwayDiagnosisSignal", "투입인원수_산정기준", variant),
+    startCol: nextFreeCol(laborSheet), row: 0, width: 420, height: 594,
+  });
+
+  const factorSheet = wb.addWorksheet(RAILWAY_DIAGNOSIS_SIGNAL_FACTOR_SHEET);
+  const factorSheetResult = excelLib.buildFactorSheet(factorSheet, {
+    사업조건,
+    적용계수,
+    과업별적용: {
+      columns: [
+        { key: "업무구분", type: "name", header: "업 무 구 분" },
+        { key: "환산계수값", type: "qty", header: "환산계수" },
+        { key: "비고", type: "note", header: "비 고" },
+        ...GRADES.map((g) => ({ key: `최종_${g}`, type: "qty", header: `${g}\n(최종)` })),
+      ],
+      rows: factorRows,
+    },
+  });
+  if (factorSheetResult.과업별시작행 !== 과업별시작행) {
+    throw new Error(`"5.투입인원수 산정"이 참조한 행(${과업별시작행})과 실제 "${RAILWAY_DIAGNOSIS_SIGNAL_FACTOR_SHEET}" 레이아웃이 어긋났다.`);
+  }
+  excelLib.embedReferenceImages(wb, factorSheet, {
+    buffers: readCriteriaImages("railwayDiagnosisSignal", "환산계수_보정계수", variant),
+    startCol: nextFreeCol(factorSheet), row: 0, width: 420, height: 594,
+  });
+
+  excelLib.buildListSheet(wb.addWorksheet("7.경비"), {
+    title: "단   가   산   출   서",
+    columns: [
+      { key: "항목", type: "name", header: "항 목" },
+      { key: "산출내역", type: "spec", header: "산 출 내 역", width: 32 },
+      { key: "수량", type: "qty", header: "수 량" },
+      { key: "단위", type: "unit", header: "단 위" },
+      { key: "단가", type: "amount", header: "단 가" },
+      { key: "금액", type: "amount", header: "금 액" },
+    ],
+    rows: buildDirectExpenseRows(직접경비, ["제출도서 인쇄비", "현장측정 장비 운반비", "시험장비 임차비"]),
+    totalColumns: ["금액"],
+  });
+
+  const wageTable = await environmentCalc.fetchWageTableRows(admin.firestore());
+  const wageSheet = wb.addWorksheet("8.노임단가");
+  excelLib.buildListSheet(wageSheet, {
+    title: "노   임   단   가",
+    columns: [
+      { key: "직종명", type: "name", header: "직 종 명", width: 14 },
+      ...["기계설비", "전기", "정보통신", "건설", "환경", "원자력", "기타"].map((f) => ({ key: f, type: "amount", header: f, width: 12 })),
+    ],
+    rows: wageTable,
+    totalColumns: [],
+  });
+  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 10, row: 0, width: 480, height: 679 });
+
+  excelLib.buildEngineeringInsuranceSheet(wb.addWorksheet(RAILWAY_DIAGNOSIS_SIGNAL_INSURANCE_SHEET), { 견적액: 손해공제비기본값 });
+
+  wb.eachSheet((ws) => excelLib.applyCleanPrintFrame(ws));
+
+  return Buffer.from(await wb.xlsx.writeBuffer());
+}
+
+async function buildRailwayDiagnosisSignalDirective(variant, { 용역명, 발주기관명, 과업대상지, 과업기간표시, 추가요구사항, 문단수정 }) {
+  const templatePath = path.join(__dirname, "serviceBlueprint", "railwayDiagnosisSignal", "templates", `directive_${variant}.hwpx`);
+  const zip = await JSZip.loadAsync(fs.readFileSync(templatePath));
+  const sectionNames = Object.keys(zip.files).filter((n) => /^Contents\/section\d+\.xml$/i.test(n));
+
+  const today = new Date().toISOString().slice(0, 10);
+  const valueByToken = {
+    "용역명": 용역명,
+    "날짜": today,
+    "발주기관명": 발주기관명,
+    "과업대상지": 과업대상지,
+    "과업기간": 과업기간표시,
+  };
+
+  for (const name of sectionNames) {
+    let xml = await zip.file(name).async("string");
+    xml = applyParagraphEdits(xml, 문단수정);
+    xml = applyGenericExtraClauses(xml, 추가요구사항);
+    xml = xml.replace(/\{\{([^}]+)\}\}/g, (m, token) => {
+      const value = valueByToken[token.trim()];
+      return value != null ? escapeXml(value) : m;
+    });
+    zip.file(name, xml);
+  }
+
+  return zip.generateAsync({ type: "nodebuffer" });
+}
+
+function makeRailwayDiagnosisSignalService(variant, suffix) {
+  const calcFnName = `calculateRailwayDiagnosisSignal${suffix}Fee`;
+  exports[calcFnName] = onCall({ memory: "256MiB", timeoutSeconds: 30 }, async (request) => {
+    const uid = request.auth && request.auth.uid;
+    if (!uid) throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
+
+    const input = assertRailwayDiagnosisSignalInput(request.data, variant);
+    const { criteriaRows, criteriaResult, labor, statement } = await runRailwayDiagnosisSignalCalculation(variant, input);
+    return {
+      technicalRows: railwayDiagnosisSignalTechnicalRows(criteriaRows, criteriaResult, labor),
+      직접인건비: labor.직접인건비, statement,
+    };
+  });
+
+  const genFnName = `generateRailwayDiagnosisSignal${suffix}Documents`;
+  exports[genFnName] = onCall({ memory: "512MiB", timeoutSeconds: 60 }, async (request) => {
+    const uid = request.auth && request.auth.uid;
+    if (!uid) throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
+
+    const data = request.data || {};
+    const 용역명 = String(data.용역명 || "").trim();
+    const 발주기관명 = String(data.발주기관명 || "").trim();
+    const 과업대상지 = String(data.과업대상지 || "").trim();
+    const 과업기간일수 = Number(data.과업기간일수);
+    if (!용역명 || !발주기관명 || !과업대상지) {
+      throw new HttpsError("invalid-argument", "용역명·발주기관명·과업대상지를 모두 입력해주세요.");
+    }
+    if (!Number.isFinite(과업기간일수) || 과업기간일수 <= 0) {
+      throw new HttpsError("invalid-argument", "과업기간(일수)을 올바르게 입력해주세요.");
+    }
+
+    const input = assertRailwayDiagnosisSignalInput(data, variant);
+    const { criteriaRows, wageByGrade, criteriaResult, labor, statement } = await runRailwayDiagnosisSignalCalculation(variant, input);
+    await consumeGeneration(uid);
+
+    const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
+    const 추가요구사항 = sanitizeExtraClauses(data.추가요구사항);
+    const 문단수정 = sanitizeParagraphEdits(data.문단수정);
+    const [xlsxBuf, hwpxBuf] = await Promise.all([
+      buildRailwayDiagnosisSignalExcel(variant, { 용역명, 발주기관명, 과업대상지, 과업기간표시, input, criteriaRows, wageByGrade, criteriaResult, labor, statement }),
+      buildRailwayDiagnosisSignalDirective(variant, { 추가요구사항, 문단수정, 용역명, 발주기관명, 과업대상지, 과업기간표시 }),
+    ]);
+
+    return {
+      fileBaseName: 용역명,
+      도급예정액: statement.도급예정액,
+      statement,
+      xlsxBase64: xlsxBuf.toString("base64"),
+      hwpxBase64: hwpxBuf.toString("base64"),
+    };
+  });
+
+  const previewFnName = `previewRailwayDiagnosisSignal${suffix}Directive`;
+  exports[previewFnName] = onCall({ memory: "256MiB", timeoutSeconds: 30 }, async (request) => {
+    const uid = request.auth && request.auth.uid;
+    if (!uid) throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
+
+    const data = request.data || {};
+    const 용역명 = String(data.용역명 || "").trim();
+    const 발주기관명 = String(data.발주기관명 || "").trim();
+    const 과업대상지 = String(data.과업대상지 || "").trim();
+    const 과업기간일수 = Number(data.과업기간일수);
+    if (!용역명 || !발주기관명 || !과업대상지) {
+      throw new HttpsError("invalid-argument", "용역명·발주기관명·과업대상지를 모두 입력해주세요.");
+    }
+    if (!Number.isFinite(과업기간일수) || 과업기간일수 <= 0) {
+      throw new HttpsError("invalid-argument", "과업기간(일수)을 올바르게 입력해주세요.");
+    }
+
+    const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
+    const 추가요구사항 = sanitizeExtraClauses(data.추가요구사항);
+    const 문단수정 = sanitizeParagraphEdits(data.문단수정);
+    const hwpxBuf = await buildRailwayDiagnosisSignalDirective(variant, { 추가요구사항, 문단수정, 용역명, 발주기관명, 과업대상지, 과업기간표시 });
+    return { previewText: await extractReadableText(hwpxBuf) };
+  });
+}
+
+makeRailwayDiagnosisSignalService("diagnosis", "Diagnosis");
+makeRailwayDiagnosisSignalService("performance", "Performance");
+
+async function prepareRailwayDiagnosisSignalItem(variant, rawInput) {
+  const input = assertRailwayDiagnosisSignalInput(rawInput, variant);
+  const { criteriaRows, wageByGrade, criteriaResult, labor } = await runRailwayDiagnosisSignalCalculation(variant, input);
+  const GRADES = railwayDiagnosisSignalCalc.GRADES(variant);
+  const rows = criteriaResult.map((row, i) => ({
+    업무구분: row.업무구분,
+    단위: row.단위,
+    기간: labor.rows[i].기간 || 1,
+    기준grades: criteriaRows[i] ? criteriaRows[i].grades : {},
+    grades: row.grades,
+    적용배율: row.환산계수값,
+    비고: row.비고,
+  }));
+  const unitPriceItemDefs = criteriaResult.map((row, i) => ({
+    품목명: row.업무구분,
+    기간: labor.rows[i].기간 || 1,
+    등급별: GRADES.filter((g) => row.grades[g] > 0).map((g) => ({ 등급: g, 인원: row.grades[g] })),
+  }));
+  const 사업조건 = criteriaRows
+    .filter((row) => row.환산계수 && row.환산계수.type !== "const")
+    .map((row) => ({
+      항목: `${row.업무구분}${row.변수설명 ? ` (${row.변수설명})` : ""}`,
+      값: (input.quantitiesByRow && input.quantitiesByRow[row.id]) || 0,
+    }));
+  return {
+    key: `railwayDiagnosisSignal${variant === "diagnosis" ? "Diagnosis" : "Performance"}`,
+    label: `철도시설 정밀진단 및 성능평가(신호제어분야) - ${RAILWAY_DIAGNOSIS_SIGNAL_VARIANT_LABEL[variant]}`,
+    GRADES, SECTOR_COL: RAILWAY_DIAGNOSIS_SIGNAL_SECTOR_COL, wageKeyByGrade: {}, wageByGrade,
+    rows,
+    사업조건,
+    적용계수: [],
+    unitPriceItemDefs,
+    직접인건비: labor.직접인건비,
+    직접경비: (input.rates && input.rates.직접경비) ?? 5000000,
+    설명: `철도시설 ${RAILWAY_DIAGNOSIS_SIGNAL_VARIANT_LABEL[variant]}(신호제어분야) 용역`,
+    referenceImages: { basketFolder: "railwayDiagnosisSignal", variant },
+  };
+}
+async function prepareRailwayDiagnosisSignalDiagnosisItem(rawInput) {
+  return prepareRailwayDiagnosisSignalItem("diagnosis", rawInput);
+}
+async function prepareRailwayDiagnosisSignalPerformanceItem(rawInput) {
+  return prepareRailwayDiagnosisSignalItem("performance", rawInput);
+}
+
 const COMBINED_ADAPTERS = {
   environment: prepareEnvironmentItem,
   traffic: prepareTrafficItem,
@@ -11798,6 +12165,8 @@ const COMBINED_ADAPTERS = {
   electricalEngineeringSystemAnalysis: prepareElectricalEngineeringSystemAnalysisItem,
   infoCommSupervisionGeneral: prepareInfoCommSupervisionGeneralItem,
   infoCommSupervisionApartment: prepareInfoCommSupervisionApartmentItem,
+  railwayDiagnosisSignalDiagnosis: prepareRailwayDiagnosisSignalDiagnosisItem,
+  railwayDiagnosisSignalPerformance: prepareRailwayDiagnosisSignalPerformanceItem,
 };
 
 async function runCombinedCalculation(selections) {
