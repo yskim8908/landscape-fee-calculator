@@ -110,6 +110,9 @@
         const calculateMountainHazardReviewFee = httpsCallable(functions, "calculateMountainHazardReviewFee");
         const generateMountainHazardReviewDocuments = httpsCallable(functions, "generateMountainHazardReviewDocuments");
         const previewMountainHazardReviewDirective = httpsCallable(functions, "previewMountainHazardReviewDirective");
+        const calculateSmartGreenIndustrialComplexFee = httpsCallable(functions, "calculateSmartGreenIndustrialComplexFee");
+        const generateSmartGreenIndustrialComplexDocuments = httpsCallable(functions, "generateSmartGreenIndustrialComplexDocuments");
+        const previewSmartGreenIndustrialComplexDirective = httpsCallable(functions, "previewSmartGreenIndustrialComplexDirective");
         const calculateRuralMaintenanceFee = httpsCallable(functions, "calculateRuralMaintenanceFee");
         const generateRuralMaintenanceDocuments = httpsCallable(functions, "generateRuralMaintenanceDocuments");
         const previewRuralMaintenanceDirective = httpsCallable(functions, "previewRuralMaintenanceDirective");
@@ -2588,6 +2591,39 @@
             },
         ];
 
+        // ── 질문 대본 — 「스마트그린산업단지 기본계획 표준품셈」(2025.01 공표, 산업통상자원부).
+        // variant 없음. yongyeok/functions/serviceBlueprint/smartGreenIndustrialComplex/calc.js와 1:1 대응.
+        const SMART_GREEN_INDUSTRIAL_COMPLEX_QUESTIONS = [
+            {
+                id: "용역명", type: "text",
+                ask: "안녕하세요. AI채팅이 스마트그린산업단지 기본계획 수립용역 산출내역서와 과업지시서 작성을 도와드릴게요.\n먼저, 이번 용역의 정식 명칭이 뭔가요?",
+                hint: "과업지시서 표지와 본문에 그대로 들어갑니다.",
+                placeholder: "예: OO산업단지 스마트그린산업단지 기본계획 수립용역",
+            },
+            {
+                id: "발주기관명", type: "text",
+                ask: "발주하시는 기관(또는 회사) 이름을 알려주세요.",
+                placeholder: "예: OO시청",
+            },
+            {
+                id: "과업대상지", type: "text",
+                ask: "사업 대상지 위치를 알려주세요.",
+                placeholder: "예: OO시 OO면 일원",
+            },
+            {
+                id: "계획면적", type: "number",
+                ask: "계획 면적(대상 산업단지 면적)은 몇 ㎡인가요?",
+                hint: "환산계수 산정의 기준이 되는 숫자예요.",
+                placeholder: "예: 2000000",
+            },
+            {
+                id: "과업기간일수", type: "number",
+                ask: "과업 수행 기간은 며칠인가요?",
+                hint: "착수일로부터 며칠 안에 끝내야 하는지를 과업지시서 예정공정표에 넣어드릴게요.",
+                placeholder: "예: 180",
+            },
+        ];
+
         // ── 질문 대본 — 「농촌공간정비사업 표준품셈」(2024.01 공표). variant 없음.
         // yongyeok/functions/serviceBlueprint/ruralMaintenance/calc.js와 1:1 대응.
         // "이전지구면적"에 0을 입력하면 이전지구 관련 품목(1.3, 3.2.1~3.2.9) 10개가 내역서에서
@@ -3322,6 +3358,20 @@
                 }),
                 fileSuffix: "재해위험성검토",
             },
+            smartGreenIndustrialComplex: {
+                label: "스마트그린산업단지 기본계획",
+                설명: "산업단지 지정ㆍ개발계획 수립 단계에서 디지털화ㆍ에너지자립화ㆍ친환경화 3대 전략과제를 반영한 스마트그린산업단지 기본계획 수립 용역. 계획 면적 기준으로 산정.",
+                questions: SMART_GREEN_INDUSTRIAL_COMPLEX_QUESTIONS,
+                calcFn: calculateSmartGreenIndustrialComplexFee,
+                genFn: generateSmartGreenIndustrialComplexDocuments,
+                previewFn: previewSmartGreenIndustrialComplexDirective,
+                buildCalcInput: (a) => ({ 계획면적: a.계획면적 || 0 }),
+                buildGenInput: (a) => ({
+                    용역명: a.용역명, 발주기관명: a.발주기관명, 과업대상지: a.과업대상지, 과업기간일수: a.과업기간일수,
+                    계획면적: a.계획면적 || 0,
+                }),
+                fileSuffix: "스마트그린산업단지기본계획",
+            },
             ruralMaintenance: {
                 label: "농촌공간정비사업",
                 설명: "낡거나 혐오스러운 시설(축사·폐공장 등)을 그 자리에서 정비하거나 다른 부지로 이전하는 농촌공간정비사업 기본계획 수립 용역. 이전지구가 없으면 관련 품목이 자동으로 빠짐.",
@@ -3408,8 +3458,12 @@
             { label: "교통영향평가", keys: ["traffic"] },
             { label: "안전성 검토", keys: ["design_safety_review"] },
             { label: "조경설계", keys: ["landscape"] },
-            { label: "산지관리", keys: ["mountainHazardReview"] },
-            { label: "농촌공간", keys: ["ruralMaintenance", "ruralRestructuringBasic", "ruralRestructuringImplementation"] },
+            // 2026-12-26부터 산출근거 라이브러리 폴더명 규칙이 "연번. (분야) 세부품셈명"으로
+            // 바뀜(예: "64. (전기통신) 스마트그린산업단지 기본계획") — 이제부터 새 분야가 생기면
+            // 그 분야명 하나를 label로 써서 소속 품셈을 전부 묶는다(기존처럼 세부 서비스명으로
+            // 잘게 쪼개지 않음). "농림"이 그 첫 사례.
+            { label: "농림", keys: ["ruralMaintenance", "ruralRestructuringBasic", "ruralRestructuringImplementation", "mountainHazardReview"] },
+            { label: "정보통신", keys: ["smartGreenIndustrialComplex"] },
         ];
 
         let currentService = null;

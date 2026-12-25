@@ -28,6 +28,7 @@ const sewerPipeCalc = require("./serviceBlueprint/sewerPipe/calc.js");
 const ruralRestructuringCalc = require("./serviceBlueprint/ruralRestructuring/calc.js");
 const ruralMaintenanceCalc = require("./serviceBlueprint/ruralMaintenance/calc.js");
 const mountainHazardReviewCalc = require("./serviceBlueprint/mountainHazardReview/calc.js");
+const smartGreenIndustrialComplexCalc = require("./serviceBlueprint/smartGreenIndustrialComplex/calc.js");
 // 서식 라이브러리는 exceljs를 직접 require하지 않아(빌더 함수들이 워크북이 아니라
 // 이미 만들어진 워크시트만 건드린다) 배포 시 "소스코드 분석" 단계에 영향이 없다 — 최상단에서
 // 바로 불러와도 안전하다(exceljs 자체의 지연 로딩은 build*Excel 함수 안에서 그대로 유지).
@@ -298,6 +299,7 @@ const DIRECTIVE_TEMPLATE_RESOLVERS = {
   ruralRestructuringImplementation: { folder: "ruralRestructuring", assert: (d) => assertRuralRestructuringInput(d, "implementation") },
   ruralMaintenance: { folder: "ruralMaintenance", assert: (d) => assertRuralMaintenanceInput(d) },
   mountainHazardReview: { folder: "mountainHazardReview", assert: (d) => assertMountainHazardReviewInput(d) },
+  smartGreenIndustrialComplex: { folder: "smartGreenIndustrialComplex" },
 };
 
 exports.draftParagraphEdit = onCall(
@@ -9750,6 +9752,333 @@ async function prepareMountainHazardReviewItem(rawInput) {
   };
 }
 // ════════════════════════════════════════════════════════════════════════
+// 스마트그린산업단지 기본계획 — smartGreenIndustrialComplex
+// ════════════════════════════════════════════════════════════════════════
+function assertSmartGreenIndustrialComplexInput(data) {
+  const d = data || {};
+  const num = (v) => Math.max(0, Number(v) || 0);
+  const input = {
+    계획면적: num(d.계획면적),
+    rates: d.rates ? d.rates : {},
+  };
+  if (input.계획면적 <= 0) {
+    throw new HttpsError("invalid-argument", "계획 면적(㎡)을 입력해주세요.");
+  }
+  return input;
+}
+
+async function runSmartGreenIndustrialComplexCalculation(input) {
+  const db = admin.firestore();
+  const [criteriaRows, wageByGrade] = await Promise.all([
+    smartGreenIndustrialComplexCalc.fetchCriteriaRows(db),
+    smartGreenIndustrialComplexCalc.fetchWageByGrade(db),
+  ]);
+  const criteriaResult = smartGreenIndustrialComplexCalc.computeCriteriaResult(criteriaRows, input);
+  const labor = smartGreenIndustrialComplexCalc.computeLaborCost(criteriaResult, wageByGrade);
+  const statement = environmentCalc.computeStatement(labor.직접인건비, input.rates);
+  return { criteriaRows, wageByGrade, criteriaResult, labor, statement };
+}
+
+exports.calculateSmartGreenIndustrialComplexFee = onCall({ memory: "256MiB", timeoutSeconds: 30 }, async (request) => {
+  const uid = request.auth && request.auth.uid;
+  if (!uid) throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
+
+  const input = assertSmartGreenIndustrialComplexInput(request.data);
+  const { criteriaRows, labor, statement } = await runSmartGreenIndustrialComplexCalculation(input);
+
+  const technicalRows = labor.rows
+    .map((r, i) => ({
+      업무구분: r.업무구분, 세부항목: r.세부항목, 단위: r.단위, grades: r.grades, 기간: r.기간, 계: r.계,
+      정의: criteriaRows[i] && criteriaRows[i].정의,
+    }))
+    .filter((r) => r.계 > 0);
+
+  return { technicalRows, 직접인건비: labor.직접인건비, statement };
+});
+
+const SMART_GREEN_INDUSTRIAL_COMPLEX_SECTOR_COL = 5; // 노임단가표 "건설" 열 — smartGreenIndustrialComplexCalc.WAGE_FIELD와 일치
+const SMART_GREEN_INDUSTRIAL_COMPLEX_FACTOR_SHEET = "6.보정계수·환산계수 산출";
+const SMART_GREEN_INDUSTRIAL_COMPLEX_INSURANCE_SHEET = "9.엔지니어링공제비";
+
+async function buildSmartGreenIndustrialComplexExcel({
+  용역명, 발주기관명, 과업대상지, 과업기간표시,
+  input, criteriaRows, wageByGrade, criteriaResult, labor, statement,
+}) {
+  const ExcelJS = require("exceljs");
+
+  const factorRows = criteriaRows.map((row, i) => {
+    const entry = { 업무구분: `${row.업무구분} - ${row.세부항목}`, 적용배율: criteriaResult[i].적용배율, 비고: `환산계수 ${row.환산계수 || "없음"}` };
+    smartGreenIndustrialComplexCalc.GRADES.forEach((g) => {
+      entry[`기준_${g}`] = row.grades[g] || "";
+      entry[`최종_${g}`] = criteriaResult[i].grades[g] || "";
+    });
+    return entry;
+  });
+
+  const 사업조건 = [
+    { 항목: "계획 면적", 값: `${input.계획면적.toLocaleString("ko-KR")}㎡` },
+  ];
+  const 적용계수 = [];
+  const 과업별시작행 = excelLib.factorSheetTaskStartRow(사업조건.length, 적용계수.length);
+
+  const laborItems = criteriaRows.map((row, i) => ({
+    업무구분: `${row.업무구분} - ${row.세부항목}`,
+    단위: row.단위,
+    기간: labor.rows[i].기간 || 1,
+    counts: row.grades,
+    적용배율: excelLib.formulaCell(`'${SMART_GREEN_INDUSTRIAL_COMPLEX_FACTOR_SHEET}'!B${과업별시작행 + i}`, factorRows[i].적용배율),
+  }));
+  const { rows: sgicLaborRows, 직접인건비 } = excelLib.buildLaborRows(laborItems, smartGreenIndustrialComplexCalc.GRADES, wageByGrade, SMART_GREEN_INDUSTRIAL_COMPLEX_SECTOR_COL);
+  const sgicMoneyCol = excelLib.gradeColLetter(smartGreenIndustrialComplexCalc.GRADES.length + 3);
+  const laborRange = `${sgicMoneyCol}3:${sgicMoneyCol}${2 + laborItems.length}`;
+
+  const { rates } = statement;
+  const byType = Object.fromEntries(statement.rows.map((r) => [r.공종, r.금액]));
+  const 직접경비 = rates.직접경비;
+  const 제경비 = byType["제경비"];
+  const 기술료 = byType["기술료"];
+  const 소계 = 직접인건비 + 직접경비 + 제경비 + 기술료;
+  const 손해공제비기본값 = byType["손해공제비"];
+  const 합계 = 소계 + 손해공제비기본값;
+  const 부가세 = byType["부가가치세"];
+  const 총용역비 = statement.도급예정액;
+
+  const today = new Date();
+  const 연도 = `${today.getFullYear()}년`;
+  const 작성연월 = `${today.getFullYear()}년 ${today.getMonth() + 1}월`;
+
+  const wb = new ExcelJS.Workbook();
+
+  excelLib.buildCoverPageSheet(wb.addWorksheet("1.설계표지"), { 연도, 용역명, 발주기관명 });
+
+  excelLib.buildSummarySheet(wb.addWorksheet("2.갑지"), {
+    용역명,
+    작성연월,
+    사업위치: 과업대상지,
+    사업개요: ["스마트그린산업단지 기본계획 수립(세부내역 7.경비·산출내역서 참조)"],
+    사업기간: 과업기간표시,
+    총용역비: excelLib.formulaCell("'3.총괄'!K22", 총용역비),
+    순용역비: excelLib.formulaCell("'3.총괄'!K18", 합계),
+    부가가치세: excelLib.formulaCell("'3.총괄'!K20", 부가세),
+    발주기관명,
+  });
+
+  excelLib.buildOverallSheet(wb.addWorksheet("3.총괄"), {
+    용역명,
+    rows: [
+      { label: "1. 직접인건비", 노무비: excelLib.formulaCell(`SUM('5.투입인원수 산정'!${laborRange})`, 직접인건비), 합계금액: excelLib.formulaCell("F4", 직접인건비) },
+      { label: "2. 직접경비", 경비금액: excelLib.formulaCell("'7.경비'!F6", 직접경비), 합계금액: excelLib.formulaCell("J6", 직접경비) },
+      { label: "3. 제경비", 합계금액: excelLib.formulaCell("K4*110/100", 제경비), 비고: `직접인건비×${rates.제경비율}%` },
+      { label: "4. 기술료", 합계금액: excelLib.formulaCell("(K4+K8)*20/100", 기술료), 비고: `(직접인건비+제경비)×${rates.기술료율}%` },
+      { label: "소   계", 합계금액: excelLib.formulaCell("SUM(K4:K10)", 소계), bold: true },
+      { label: "5. 손해배상공제료", 합계금액: excelLib.formulaCell(`'${SMART_GREEN_INDUSTRIAL_COMPLEX_INSURANCE_SHEET}'!B5`, 손해공제비기본값), 비고: "엔지니어링공제조합 견적 반영" },
+      { label: "6. 절   사", 합계금액: 0, 비고: "미적용(정책 미정)" },
+      { label: "합   계", 합계금액: excelLib.formulaCell("SUM(K12:K16)", 합계), bold: true },
+      { label: "7. 부가가치세", 합계금액: excelLib.formulaCell("K18*10/100", 부가세), 비고: `합계×${rates.부가세율}%` },
+      { label: "총 용 역 비", 합계금액: excelLib.formulaCell("K18+K20", 총용역비), bold: true },
+    ],
+  });
+
+  const unitPriceItemDefs = criteriaResult.map((row, i) => ({
+    품목명: `${row.업무구분} ${row.세부항목}`,
+    기간: labor.rows[i].기간 || 1,
+    등급별: smartGreenIndustrialComplexCalc.GRADES.filter((g) => row.grades[g] > 0).map((g) => ({
+      등급: g,
+      인원: excelLib.formulaCell(laborSheetCellRef(smartGreenIndustrialComplexCalc.GRADES, g, i), row.grades[g]),
+    })),
+  }));
+  excelLib.buildUnitPriceListSheet(wb.addWorksheet("4.일위대가"), {
+    items: excelLib.buildUnitPriceItems(unitPriceItemDefs, wageByGrade, SMART_GREEN_INDUSTRIAL_COMPLEX_SECTOR_COL),
+  });
+
+  const laborSheet = wb.addWorksheet("5.투입인원수 산정");
+  excelLib.buildLaborEstimateSheet(laborSheet, { GRADES: smartGreenIndustrialComplexCalc.GRADES, rows: sgicLaborRows });
+  excelLib.embedReferenceImages(wb, laborSheet, {
+    buffers: readCriteriaImages("smartGreenIndustrialComplex", "투입인원수_산정기준"),
+    startCol: nextFreeCol(laborSheet), row: 0, width: 420, height: 594,
+  });
+
+  const factorSheet = wb.addWorksheet(SMART_GREEN_INDUSTRIAL_COMPLEX_FACTOR_SHEET);
+  const factorSheetResult = excelLib.buildFactorSheet(factorSheet, {
+    사업조건,
+    적용계수,
+    과업별적용: {
+      columns: [
+        { key: "업무구분", type: "name", header: "업 무 구 분" },
+        { key: "적용배율", type: "qty", header: "적용배율" },
+        { key: "비고", type: "note", header: "비 고" },
+        ...smartGreenIndustrialComplexCalc.GRADES.map((g) => ({ key: `기준_${g}`, type: "qty", header: `${g}\n(기준)` })),
+        ...smartGreenIndustrialComplexCalc.GRADES.map((g) => ({ key: `최종_${g}`, type: "qty", header: `${g}\n(최종)` })),
+      ],
+      rows: factorRows,
+    },
+  });
+  if (factorSheetResult.과업별시작행 !== 과업별시작행) {
+    throw new Error(`"5.투입인원수 산정"이 참조한 행(${과업별시작행})과 실제 "${SMART_GREEN_INDUSTRIAL_COMPLEX_FACTOR_SHEET}" 레이아웃이 어긋났다.`);
+  }
+  excelLib.embedReferenceImages(wb, factorSheet, {
+    buffers: readCriteriaImages("smartGreenIndustrialComplex", "환산계수_보정계수"),
+    startCol: nextFreeCol(factorSheet), row: 0, width: 420, height: 594,
+  });
+
+  excelLib.buildListSheet(wb.addWorksheet("7.경비"), {
+    title: "단   가   산   출   서",
+    columns: [
+      { key: "항목", type: "name", header: "항 목" },
+      { key: "산출내역", type: "spec", header: "산 출 내 역", width: 32 },
+      { key: "수량", type: "qty", header: "수 량" },
+      { key: "단위", type: "unit", header: "단 위" },
+      { key: "단가", type: "amount", header: "단 가" },
+      { key: "금액", type: "amount", header: "금 액" },
+    ],
+    rows: buildDirectExpenseRows(직접경비, ["제출도서 인쇄비", "위원회 자문·심의 운영비", "현장조사 경비"]),
+    totalColumns: ["금액"],
+  });
+
+  const wageTable = await environmentCalc.fetchWageTableRows(admin.firestore());
+  const wageSheet = wb.addWorksheet("8.노임단가");
+  excelLib.buildListSheet(wageSheet, {
+    title: "노   임   단   가",
+    columns: [
+      { key: "직종명", type: "name", header: "직 종 명", width: 14 },
+      ...["기계설비", "전기", "정보통신", "건설", "환경", "원자력", "기타"].map((f) => ({ key: f, type: "amount", header: f, width: 12 })),
+    ],
+    rows: wageTable,
+    totalColumns: [],
+  });
+  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 10, row: 0, width: 480, height: 679 });
+
+  excelLib.buildEngineeringInsuranceSheet(wb.addWorksheet(SMART_GREEN_INDUSTRIAL_COMPLEX_INSURANCE_SHEET), { 견적액: 손해공제비기본값 });
+
+  wb.eachSheet((ws) => excelLib.applyCleanPrintFrame(ws));
+
+  return Buffer.from(await wb.xlsx.writeBuffer());
+}
+
+async function buildSmartGreenIndustrialComplexDirective({ 용역명, 발주기관명, 과업대상지, 과업기간표시, input, 추가요구사항, 문단수정 }) {
+  const templatePath = path.join(__dirname, "serviceBlueprint", "smartGreenIndustrialComplex", "templates", "directive.hwpx");
+  const zip = await JSZip.loadAsync(fs.readFileSync(templatePath));
+  const sectionNames = Object.keys(zip.files).filter((n) => /^Contents\/section\d+\.xml$/i.test(n));
+
+  const today = new Date().toISOString().slice(0, 10);
+  const valueByToken = {
+    "용역명": 용역명,
+    "날짜": today,
+    "발주기관명": 발주기관명,
+    "과업대상지": 과업대상지,
+    "과업기간": 과업기간표시,
+  };
+
+  for (const name of sectionNames) {
+    let xml = await zip.file(name).async("string");
+    xml = applyParagraphEdits(xml, 문단수정);
+    xml = applyGenericExtraClauses(xml, 추가요구사항);
+    xml = xml.replace(/\{\{([^}]+)\}\}/g, (m, token) => {
+      const value = valueByToken[token.trim()];
+      return value != null ? escapeXml(value) : m;
+    });
+    zip.file(name, xml);
+  }
+
+  return zip.generateAsync({ type: "nodebuffer" });
+}
+
+exports.generateSmartGreenIndustrialComplexDocuments = onCall({ memory: "512MiB", timeoutSeconds: 60 }, async (request) => {
+  const uid = request.auth && request.auth.uid;
+  if (!uid) throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
+
+  const data = request.data || {};
+  const 용역명 = String(data.용역명 || "").trim();
+  const 발주기관명 = String(data.발주기관명 || "").trim();
+  const 과업대상지 = String(data.과업대상지 || "").trim();
+  const 과업기간일수 = Number(data.과업기간일수);
+  if (!용역명 || !발주기관명 || !과업대상지) {
+    throw new HttpsError("invalid-argument", "용역명·발주기관명·과업대상지를 모두 입력해주세요.");
+  }
+  if (!Number.isFinite(과업기간일수) || 과업기간일수 <= 0) {
+    throw new HttpsError("invalid-argument", "과업기간(일수)을 올바르게 입력해주세요.");
+  }
+
+  const input = assertSmartGreenIndustrialComplexInput(data);
+  const { criteriaRows, wageByGrade, criteriaResult, labor, statement } = await runSmartGreenIndustrialComplexCalculation(input);
+  await consumeGeneration(uid);
+
+  const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
+
+  const 추가요구사항 = sanitizeExtraClauses(data.추가요구사항);
+  const 문단수정 = sanitizeParagraphEdits(data.문단수정);
+  const [xlsxBuf, hwpxBuf] = await Promise.all([
+    buildSmartGreenIndustrialComplexExcel({ 용역명, 발주기관명, 과업대상지, 과업기간표시, input, criteriaRows, wageByGrade, criteriaResult, labor, statement }),
+    buildSmartGreenIndustrialComplexDirective({ 추가요구사항, 문단수정, 용역명, 발주기관명, 과업대상지, 과업기간표시, input }),
+  ]);
+
+  return {
+    fileBaseName: 용역명,
+    도급예정액: statement.도급예정액,
+    statement,
+    xlsxBase64: xlsxBuf.toString("base64"),
+    hwpxBase64: hwpxBuf.toString("base64"),
+  };
+});
+
+exports.previewSmartGreenIndustrialComplexDirective = onCall({ memory: "256MiB", timeoutSeconds: 30 }, async (request) => {
+  const uid = request.auth && request.auth.uid;
+  if (!uid) throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
+
+  const data = request.data || {};
+  const 용역명 = String(data.용역명 || "").trim();
+  const 발주기관명 = String(data.발주기관명 || "").trim();
+  const 과업대상지 = String(data.과업대상지 || "").trim();
+  const 과업기간일수 = Number(data.과업기간일수);
+  if (!용역명 || !발주기관명 || !과업대상지) {
+    throw new HttpsError("invalid-argument", "용역명·발주기관명·과업대상지를 모두 입력해주세요.");
+  }
+  if (!Number.isFinite(과업기간일수) || 과업기간일수 <= 0) {
+    throw new HttpsError("invalid-argument", "과업기간(일수)을 올바르게 입력해주세요.");
+  }
+
+  const input = assertSmartGreenIndustrialComplexInput(data);
+  const 과업기간표시 = environmentCalc.formatPeriod(과업기간일수);
+
+  const 추가요구사항 = sanitizeExtraClauses(data.추가요구사항);
+  const 문단수정 = sanitizeParagraphEdits(data.문단수정);
+  const hwpxBuf = await buildSmartGreenIndustrialComplexDirective({ 추가요구사항, 문단수정, 용역명, 발주기관명, 과업대상지, 과업기간표시, input });
+  return { previewText: await extractReadableText(hwpxBuf) };
+});
+
+async function prepareSmartGreenIndustrialComplexItem(rawInput) {
+  const input = assertSmartGreenIndustrialComplexInput(rawInput);
+  const { criteriaRows, wageByGrade, criteriaResult, labor } = await runSmartGreenIndustrialComplexCalculation(input);
+  const rows = criteriaRows.map((row, i) => ({
+    업무구분: `${row.업무구분} - ${row.세부항목}`,
+    단위: row.단위,
+    기간: labor.rows[i].기간 || 1,
+    기준grades: row.grades,
+    grades: criteriaResult[i].grades,
+    적용배율: criteriaResult[i].적용배율,
+    비고: `환산계수${row.환산계수 || "없음"}`,
+  }));
+  const unitPriceItemDefs = criteriaResult.map((row, i) => ({
+    품목명: `${row.업무구분} ${row.세부항목}`,
+    기간: labor.rows[i].기간 || 1,
+    등급별: smartGreenIndustrialComplexCalc.GRADES.filter((g) => row.grades[g] > 0).map((g) => ({ 등급: g, 인원: row.grades[g] })),
+  }));
+  return {
+    key: "smartGreenIndustrialComplex", label: "스마트그린산업단지 기본계획",
+    GRADES: smartGreenIndustrialComplexCalc.GRADES, SECTOR_COL: SMART_GREEN_INDUSTRIAL_COMPLEX_SECTOR_COL, wageKeyByGrade: {}, wageByGrade,
+    rows,
+    사업조건: [
+      { 항목: "계획 면적", 값: `${input.계획면적.toLocaleString("ko-KR")}㎡` },
+    ],
+    적용계수: [],
+    unitPriceItemDefs,
+    직접인건비: labor.직접인건비,
+    직접경비: (input.rates && input.rates.직접경비) ?? 3000000,
+    설명: "산업단지 지정ㆍ개발계획 수립 단계에서 디지털화ㆍ에너지자립화ㆍ친환경화 3대 전략과제를 반영한 스마트그린산업단지 기본계획 수립 용역",
+    referenceImages: { basketFolder: "smartGreenIndustrialComplex", variant: null },
+  };
+}
+// ════════════════════════════════════════════════════════════════════════
 // 농촌공간정비사업 — ruralMaintenance
 // ════════════════════════════════════════════════════════════════════════
 
@@ -10570,6 +10899,7 @@ const COMBINED_ADAPTERS = {
   treatmentFacility: prepareTreatmentFacilityItem,
   sewerPipe: prepareSewerPipeItem,
   mountainHazardReview: prepareMountainHazardReviewItem,
+  smartGreenIndustrialComplex: prepareSmartGreenIndustrialComplexItem,
   ruralMaintenance: prepareRuralMaintenanceItem,
   ruralRestructuringBasic: prepareRuralRestructuringBasicItem,
   ruralRestructuringImplementation: prepareRuralRestructuringImplementationItem,
