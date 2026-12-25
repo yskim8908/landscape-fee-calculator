@@ -146,6 +146,12 @@
         const calculateRailwayDiagnosisPowerPerformanceFee = httpsCallable(functions, "calculateRailwayDiagnosisPowerPerformanceFee");
         const generateRailwayDiagnosisPowerPerformanceDocuments = httpsCallable(functions, "generateRailwayDiagnosisPowerPerformanceDocuments");
         const previewRailwayDiagnosisPowerPerformanceDirective = httpsCallable(functions, "previewRailwayDiagnosisPowerPerformanceDirective");
+        const calculateRailwayDiagnosisCommDiagnosisFee = httpsCallable(functions, "calculateRailwayDiagnosisCommDiagnosisFee");
+        const generateRailwayDiagnosisCommDiagnosisDocuments = httpsCallable(functions, "generateRailwayDiagnosisCommDiagnosisDocuments");
+        const previewRailwayDiagnosisCommDiagnosisDirective = httpsCallable(functions, "previewRailwayDiagnosisCommDiagnosisDirective");
+        const calculateRailwayDiagnosisCommPerformanceFee = httpsCallable(functions, "calculateRailwayDiagnosisCommPerformanceFee");
+        const generateRailwayDiagnosisCommPerformanceDocuments = httpsCallable(functions, "generateRailwayDiagnosisCommPerformanceDocuments");
+        const previewRailwayDiagnosisCommPerformanceDirective = httpsCallable(functions, "previewRailwayDiagnosisCommPerformanceDirective");
         const draftAdditionalDirectiveClauses = httpsCallable(functions, "draftAdditionalDirectiveClauses");
         const draftParagraphEdit = httpsCallable(functions, "draftParagraphEdit");
         const interpretDirectiveRequest = httpsCallable(functions, "interpretDirectiveRequest");
@@ -3863,6 +3869,244 @@
             return f;
         }
 
+        // ── 질문 대본 — 「철도시설 정밀진단 및 성능평가(통신분야) 표준품셈」(2024년 공표)
+        // 제2장 "철도시설 정밀진단". yongyeok/functions/serviceBlueprint/railwayDiagnosisComm/
+        // calc.js(variant "diagnosis")와 1:1 대응. 입력은 quantitiesByRow가 아니라 calc.js
+        // 변수명 그대로 받는다(infoCommSupervision과 같은 패턴). 코드1(식)·코드21(노선공식)은
+        // 수량 입력이 필요 없어 질문하지 않되, 노선공식 3변수(본선/기지선/지선 개수)는 질문한다.
+        const RAILWAY_DIAGNOSIS_COMM_DIAGNOSIS_QUESTIONS = [
+            {
+                id: "용역명", type: "text",
+                ask: "안녕하세요. AI채팅이 철도시설 정밀진단(통신분야) 산출내역서와 과업지시서 작성을 도와드릴게요.\n먼저, 이번 용역의 정식 명칭이 뭔가요?",
+                hint: "과업지시서 표지와 본문에 그대로 들어갑니다.",
+                placeholder: "예: OO선 철도통신설비 정밀진단 용역",
+            },
+            {
+                id: "발주기관명", type: "text",
+                ask: "발주하시는 기관(또는 회사) 이름을 알려주세요.",
+                placeholder: "예: 국가철도공단",
+            },
+            {
+                id: "과업대상지", type: "text",
+                ask: "사업 대상지(구간) 위치를 알려주세요.",
+                placeholder: "예: OO선 OO~OO역 구간",
+            },
+            {
+                id: "본선개수", type: "number",
+                ask: "대상 구간의 본선 개수는 몇 개인가요?",
+                hint: "변수명: 본선개수 — 노선 환산계수(본선/기지선/지선) 산정에 쓰여요.",
+                placeholder: "예: 1",
+            },
+            {
+                id: "기지선개수", type: "number",
+                ask: "기지선 개수는 몇 개인가요?",
+                hint: "변수명: 기지선개수",
+                placeholder: "예: 0",
+            },
+            {
+                id: "지선개수", type: "number",
+                ask: "지선 개수는 몇 개인가요?",
+                hint: "변수명: 지선개수",
+                placeholder: "예: 0",
+            },
+            {
+                id: "역사개소수", type: "number",
+                ask: "현장답사 대상 역사는 몇 개소인가요?",
+                hint: "변수명: 역사개소수",
+                placeholder: "예: 5",
+            },
+            {
+                id: "정밀진단대상설비개수", type: "number",
+                ask: "전체 정밀진단 대상설비 개수는 몇 개인가요?",
+                hint: "변수명: 정밀진단대상설비개수",
+                placeholder: "예: 100",
+            },
+            {
+                id: "모듈검사대수", type: "number",
+                ask: "모듈검사 대상설비는 몇 대인가요?",
+                hint: "변수명: 모듈검사대수",
+                placeholder: "예: 10",
+            },
+            {
+                id: "NMS_EMS대수", type: "number",
+                ask: "NMS/EMS 검사 대상설비는 몇 대인가요?",
+                hint: "변수명: NMS_EMS대수",
+                placeholder: "예: 5",
+            },
+            {
+                id: "BER측정회선수", type: "number",
+                ask: "BER측정 대상 회선수는 몇 회선인가요?",
+                hint: "변수명: BER측정회선수",
+                placeholder: "예: 10",
+            },
+            {
+                id: "절연저항동케이블개소수", type: "number",
+                ask: "절연저항측정(동케이블) 대상은 몇 개소인가요?",
+                hint: "변수명: 절연저항동케이블개소수",
+                placeholder: "예: 8",
+            },
+            {
+                id: "절연저항UPS대수", type: "number",
+                ask: "절연저항측정(UPS) 대상은 몇 대인가요?",
+                hint: "변수명: 절연저항UPS대수",
+                placeholder: "예: 4",
+            },
+            {
+                id: "저항전압대수", type: "number",
+                ask: "저항전압 측정 대상은 몇 대인가요?",
+                hint: "변수명: 저항전압대수",
+                placeholder: "예: 4",
+            },
+            {
+                id: "내부저항대수", type: "number",
+                ask: "내부저항 측정 대상은 몇 대인가요?",
+                hint: "변수명: 내부저항대수",
+                placeholder: "예: 4",
+            },
+            {
+                id: "열상측정대수", type: "number",
+                ask: "열화상(열상) 측정 대상은 몇 대인가요?",
+                hint: "변수명: 열상측정대수",
+                placeholder: "예: 6",
+            },
+            {
+                id: "손실측정개소수", type: "number",
+                ask: "손실측정 대상은 몇 개소인가요?",
+                hint: "변수명: 손실측정개소수",
+                placeholder: "예: 8",
+            },
+            {
+                id: "영상확인대수", type: "number",
+                ask: "영상확인 대상설비는 몇 대인가요?",
+                hint: "변수명: 영상확인대수",
+                placeholder: "예: 4",
+            },
+            {
+                id: "전계강도측정대수", type: "number",
+                ask: "전계강도측정 대상(케이블안테나·중계장치·RRU 제외)은 몇 대인가요?",
+                hint: "변수명: 전계강도측정대수",
+                placeholder: "예: 6",
+            },
+            {
+                id: "전계강도측정케이블안테나개소수", type: "number",
+                ask: "전계강도측정(케이블안테나) 대상은 몇 개소인가요?",
+                hint: "변수명: 전계강도측정케이블안테나개소수",
+                placeholder: "예: 4",
+            },
+            {
+                id: "전계강도측정중계장치대수", type: "number",
+                ask: "전계강도측정(중계장치) 대상은 몇 대인가요?",
+                hint: "변수명: 전계강도측정중계장치대수",
+                placeholder: "예: 4",
+            },
+            {
+                id: "전계강도측정RRU대수", type: "number",
+                ask: "전계강도측정(RRU) 대상은 몇 대인가요?",
+                hint: "변수명: 전계강도측정RRU대수",
+                placeholder: "예: 4",
+            },
+            {
+                id: "결합손실대수", type: "number",
+                ask: "결합손실 측정 대상은 몇 대인가요?",
+                hint: "변수명: 결합손실대수",
+                placeholder: "예: 4",
+            },
+            {
+                id: "부식검사대수", type: "number",
+                ask: "부식검사 대상은 몇 대인가요?",
+                hint: "변수명: 부식검사대수",
+                placeholder: "예: 6",
+            },
+            {
+                id: "통화감도대수", type: "number",
+                ask: "통화감도 측정 대상은 몇 대인가요?",
+                hint: "변수명: 통화감도대수",
+                placeholder: "예: 6",
+            },
+            {
+                id: "정밀진단대상설비세분류종류수", type: "number",
+                ask: "정밀진단 대상설비 세분류(종류)는 몇 종인가요?",
+                hint: "변수명: 정밀진단대상설비세분류종류수",
+                placeholder: "예: 8",
+            },
+            {
+                id: "케이블코어페어수", type: "select",
+                ask: "케이블 코어/페어 수는 어디에 해당하나요?",
+                hint: "현장답사·절연저항(동케이블)·손실측정 항목에 보정계수로 적용돼요.",
+                options: ["1C/1P", "2C/2P", "3C/3P", "4C/4P 이상"],
+            },
+            {
+                id: "철도종류", type: "select",
+                ask: "철도 종류는 어디에 해당하나요?",
+                hint: "현장답사 항목에 보정계수로 적용돼요.",
+                options: ["도시철도", "일반철도"],
+            },
+            {
+                id: "과업기간일수", type: "number",
+                ask: "과업 수행 기간은 며칠인가요?",
+                hint: "착수일로부터 며칠 안에 끝내야 하는지를 과업지시서 예정공정표에 넣어드릴게요.",
+                placeholder: "예: 180",
+            },
+        ];
+
+        // ── 질문 대본 — 「철도시설 정밀진단 및 성능평가(통신분야) 표준품셈」(2024년 공표)
+        // 제3장 "철도시설 성능평가". yongyeok/functions/serviceBlueprint/railwayDiagnosisComm/
+        // calc.js(variant "performance")와 1:1 대응. 보정계수 축이 없다.
+        const RAILWAY_DIAGNOSIS_COMM_PERFORMANCE_QUESTIONS = [
+            {
+                id: "용역명", type: "text",
+                ask: "안녕하세요. AI채팅이 철도시설 성능평가(통신분야) 산출내역서와 과업지시서 작성을 도와드릴게요.\n먼저, 이번 용역의 정식 명칭이 뭔가요?",
+                hint: "과업지시서 표지와 본문에 그대로 들어갑니다.",
+                placeholder: "예: OO선 철도통신설비 성능평가 용역",
+            },
+            {
+                id: "발주기관명", type: "text",
+                ask: "발주하시는 기관(또는 회사) 이름을 알려주세요.",
+                placeholder: "예: 국가철도공단",
+            },
+            {
+                id: "과업대상지", type: "text",
+                ask: "사업 대상지(구간) 위치를 알려주세요.",
+                placeholder: "예: OO선 OO~OO역 구간",
+            },
+            {
+                id: "본선개수", type: "number",
+                ask: "대상 구간의 본선 개수는 몇 개인가요?",
+                hint: "변수명: 본선개수 — 노선 환산계수(본선/기지선/지선) 산정에 쓰여요.",
+                placeholder: "예: 1",
+            },
+            {
+                id: "기지선개수", type: "number",
+                ask: "기지선 개수는 몇 개인가요?",
+                hint: "변수명: 기지선개수",
+                placeholder: "예: 0",
+            },
+            {
+                id: "지선개수", type: "number",
+                ask: "지선 개수는 몇 개인가요?",
+                hint: "변수명: 지선개수",
+                placeholder: "예: 0",
+            },
+            {
+                id: "성능평가대상설비개수", type: "number",
+                ask: "전체 성능평가 대상설비 개수는 몇 개인가요?",
+                hint: "변수명: 성능평가대상설비개수",
+                placeholder: "예: 100",
+            },
+            {
+                id: "성능평가대상설비세분류종류수", type: "number",
+                ask: "성능평가 대상설비 세분류(종류)는 몇 종인가요?",
+                hint: "변수명: 성능평가대상설비세분류종류수",
+                placeholder: "예: 8",
+            },
+            {
+                id: "과업기간일수", type: "number",
+                ask: "과업 수행 기간은 며칠인가요?",
+                hint: "착수일로부터 며칠 안에 끝내야 하는지를 과업지시서 예정공정표에 넣어드릴게요.",
+                placeholder: "예: 120",
+            },
+        ];
+
         function buildRoadEngineInput(a) {
             const 단순단계 = a.단계 === "타당성조사";
             const base = {
@@ -4645,6 +4889,58 @@
                 }),
                 fileSuffix: "철도전철전력_성능평가",
             },
+            railwayDiagnosisCommDiagnosis: {
+                label: "철도시설 정밀진단 및 성능평가(통신분야) - 정밀진단",
+                설명: "철도통신설비(전송ㆍ교환ㆍ방송ㆍ무선 등)의 성능상태를 세부시험(절연저항측정ㆍ전계강도측정ㆍ손실측정ㆍ통화감도측정 등)으로 정밀진단하는 용역. 성능평가(종합 성능등급 산정 중심)와는 업무 성격이 달라 품목도 별도로 등록돼 있음.",
+                questions: RAILWAY_DIAGNOSIS_COMM_DIAGNOSIS_QUESTIONS,
+                calcFn: calculateRailwayDiagnosisCommDiagnosisFee,
+                genFn: generateRailwayDiagnosisCommDiagnosisDocuments,
+                previewFn: previewRailwayDiagnosisCommDiagnosisDirective,
+                buildCalcInput: (a) => ({
+                    본선개수: a.본선개수 || 0, 기지선개수: a.기지선개수 || 0, 지선개수: a.지선개수 || 0,
+                    역사개소수: a.역사개소수 || 0, 정밀진단대상설비개수: a.정밀진단대상설비개수 || 0,
+                    모듈검사대수: a.모듈검사대수 || 0, NMS_EMS대수: a.NMS_EMS대수 || 0, BER측정회선수: a.BER측정회선수 || 0,
+                    절연저항동케이블개소수: a.절연저항동케이블개소수 || 0, 절연저항UPS대수: a.절연저항UPS대수 || 0,
+                    저항전압대수: a.저항전압대수 || 0, 내부저항대수: a.내부저항대수 || 0, 열상측정대수: a.열상측정대수 || 0,
+                    손실측정개소수: a.손실측정개소수 || 0, 영상확인대수: a.영상확인대수 || 0, 전계강도측정대수: a.전계강도측정대수 || 0,
+                    전계강도측정케이블안테나개소수: a.전계강도측정케이블안테나개소수 || 0, 전계강도측정중계장치대수: a.전계강도측정중계장치대수 || 0,
+                    전계강도측정RRU대수: a.전계강도측정RRU대수 || 0, 결합손실대수: a.결합손실대수 || 0, 부식검사대수: a.부식검사대수 || 0,
+                    통화감도대수: a.통화감도대수 || 0, 정밀진단대상설비세분류종류수: a.정밀진단대상설비세분류종류수 || 0,
+                    케이블코어페어수: a.케이블코어페어수 || "1C/1P", 철도종류: a.철도종류 || "도시철도",
+                }),
+                buildGenInput: (a) => ({
+                    용역명: a.용역명, 발주기관명: a.발주기관명, 과업대상지: a.과업대상지, 과업기간일수: a.과업기간일수,
+                    본선개수: a.본선개수 || 0, 기지선개수: a.기지선개수 || 0, 지선개수: a.지선개수 || 0,
+                    역사개소수: a.역사개소수 || 0, 정밀진단대상설비개수: a.정밀진단대상설비개수 || 0,
+                    모듈검사대수: a.모듈검사대수 || 0, NMS_EMS대수: a.NMS_EMS대수 || 0, BER측정회선수: a.BER측정회선수 || 0,
+                    절연저항동케이블개소수: a.절연저항동케이블개소수 || 0, 절연저항UPS대수: a.절연저항UPS대수 || 0,
+                    저항전압대수: a.저항전압대수 || 0, 내부저항대수: a.내부저항대수 || 0, 열상측정대수: a.열상측정대수 || 0,
+                    손실측정개소수: a.손실측정개소수 || 0, 영상확인대수: a.영상확인대수 || 0, 전계강도측정대수: a.전계강도측정대수 || 0,
+                    전계강도측정케이블안테나개소수: a.전계강도측정케이블안테나개소수 || 0, 전계강도측정중계장치대수: a.전계강도측정중계장치대수 || 0,
+                    전계강도측정RRU대수: a.전계강도측정RRU대수 || 0, 결합손실대수: a.결합손실대수 || 0, 부식검사대수: a.부식검사대수 || 0,
+                    통화감도대수: a.통화감도대수 || 0, 정밀진단대상설비세분류종류수: a.정밀진단대상설비세분류종류수 || 0,
+                    케이블코어페어수: a.케이블코어페어수 || "1C/1P", 철도종류: a.철도종류 || "도시철도",
+                }),
+                fileSuffix: "철도통신_정밀진단",
+            },
+            railwayDiagnosisCommPerformance: {
+                label: "철도시설 정밀진단 및 성능평가(통신분야) - 성능평가",
+                설명: "철도통신설비의 성능을 종합적으로 평가하여 유지관리 전략 수립에 활용하는 용역. 정밀진단(세부 측정시험 중심)과는 업무 성격이 달라 품목도 별도로 등록돼 있음.",
+                questions: RAILWAY_DIAGNOSIS_COMM_PERFORMANCE_QUESTIONS,
+                calcFn: calculateRailwayDiagnosisCommPerformanceFee,
+                genFn: generateRailwayDiagnosisCommPerformanceDocuments,
+                previewFn: previewRailwayDiagnosisCommPerformanceDirective,
+                buildCalcInput: (a) => ({
+                    본선개수: a.본선개수 || 0, 기지선개수: a.기지선개수 || 0, 지선개수: a.지선개수 || 0,
+                    성능평가대상설비개수: a.성능평가대상설비개수 || 0, 성능평가대상설비세분류종류수: a.성능평가대상설비세분류종류수 || 0,
+                }),
+                buildGenInput: (a) => ({
+                    용역명: a.용역명, 발주기관명: a.발주기관명, 과업대상지: a.과업대상지, 과업기간일수: a.과업기간일수,
+                    본선개수: a.본선개수 || 0, 기지선개수: a.기지선개수 || 0, 지선개수: a.지선개수 || 0,
+                    성능평가대상설비개수: a.성능평가대상설비개수 || 0, 성능평가대상설비세분류종류수: a.성능평가대상설비세분류종류수 || 0,
+                }),
+                fileSuffix: "철도통신_성능평가",
+            },
         };
 
         // 목록 폴백 화면("아래 목록에서 골라주세요")을 분야별로 묶어서 보여주기 위한 순서표 —
@@ -4674,7 +4970,7 @@
             // 그 분야명 하나를 label로 써서 소속 품셈을 전부 묶는다(기존처럼 세부 서비스명으로
             // 잘게 쪼개지 않음). "농림"이 그 첫 사례.
             { label: "농림", keys: ["ruralMaintenance", "ruralRestructuringBasic", "ruralRestructuringImplementation", "mountainHazardReview"] },
-            { label: "정보통신", keys: ["smartGreenIndustrialComplex", "electricalEngineeringDiagnosis", "electricalEngineeringSystemAnalysis", "infoCommSupervisionGeneral", "infoCommSupervisionApartment", "railwayDiagnosisSignalDiagnosis", "railwayDiagnosisSignalPerformance", "railwayDiagnosisPowerDiagnosis", "railwayDiagnosisPowerPerformance"] },
+            { label: "정보통신", keys: ["smartGreenIndustrialComplex", "electricalEngineeringDiagnosis", "electricalEngineeringSystemAnalysis", "infoCommSupervisionGeneral", "infoCommSupervisionApartment", "railwayDiagnosisSignalDiagnosis", "railwayDiagnosisSignalPerformance", "railwayDiagnosisPowerDiagnosis", "railwayDiagnosisPowerPerformance", "railwayDiagnosisCommDiagnosis", "railwayDiagnosisCommPerformance"] },
         ];
 
         let currentService = null;
