@@ -1919,14 +1919,19 @@ async function buildTrafficDirective({ 용역명, 발주기관명, 과업대상�
     "주용도": 주용도,
   };
   const specialTermsXml = buildTrafficSpecialTermsXml(criteriaRows, criteriaResult);
+  // 2026-12-28: 사용자가 한글(HWP)로 이 템플릿을 열어 저장하면서, 본문 어디에도 아직 안 쓰이던
+  // (표는 런타임에만 생성되므로) borderFill id=4/5가 "미사용 서식"으로 간주돼 한글이 자동으로
+  // 지워버렸다(id=4는 다른 용도로 재생성됨, id=5는 완전히 사라짐) — 그 결과 예정공정표가 테두리·
+  // 음영 없이 글자만 나열된 모양으로 깨졌다. pipecleaning의 원래 정의를 새 id=5(빈칸)/6(채움)로
+  // header.xml에 복원해 넣고 여기서도 그 번호를 쓰도록 맞췄다.
   const { xml: scheduleTableXml } = scheduleTableLib.buildScheduleTableXml({
     categories: TRAFFIC_SCHEDULE_CATEGORIES,
     totalDays: 과업기간일수,
     weights: TRAFFIC_SCHEDULE_WEIGHTS,
     usableWidth: TRAFFIC_USABLE_WIDTH,
-    emptyBorderFillIDRef: "4",
-    filledBorderFillIDRef: "5",
-    tblBorderFillIDRef: "4",
+    emptyBorderFillIDRef: "5",
+    filledBorderFillIDRef: "6",
+    tblBorderFillIDRef: "5",
   });
 
   for (const name of sectionNames) {
