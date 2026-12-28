@@ -2332,14 +2332,17 @@ async function buildPipeCleaningDirective({ 용역명, 발주기관명, 과업�
     "과업기간": 과업기간표시,
   };
   const specialTermsXml = buildPipeCleaningSpecialTermsXml({ 관경, 적용공법 });
+  // 2026-12-29: 사용자가 한글로 이 템플릿을 수정·저장하며 borderFill id=4/5가 본문에서
+  // "미사용"으로 간주돼 한글이 지우거나 다른 용도로 재활용함(교통영향평가와 동일 패턴) — gold
+  // 정의를 새 id=5(빈칸)/6(채움)으로 header.xml에 복원하고 여기서도 그 번호로 맞췄다.
   const { xml: scheduleTableXml } = scheduleTableLib.buildScheduleTableXml({
     categories: PIPECLEANING_SCHEDULE_CATEGORIES,
     totalDays: 과업기간일수,
     weights: PIPECLEANING_SCHEDULE_WEIGHTS,
     usableWidth: PIPECLEANING_USABLE_WIDTH,
-    emptyBorderFillIDRef: "4",
-    filledBorderFillIDRef: "5",
-    tblBorderFillIDRef: "4",
+    emptyBorderFillIDRef: "5",
+    filledBorderFillIDRef: "6",
+    tblBorderFillIDRef: "5",
   });
 
   for (const name of sectionNames) {
@@ -3976,15 +3979,19 @@ async function buildRoadDirective({ variant, 용역명, 발주기관명, 과업�
 
   let scheduleTableXml = "";
   if (Number.isFinite(과업기간일수) && 과업기간일수 > 0) {
-    // 5개 variant 전부 pipecleaning 셸(borderFill 빈칸=4/채움색=5)을 공유하므로 분기 없이 고정.
+    // 5개 variant 전부 pipecleaning 셸(borderFill 빈칸=4/채움색=5)을 공유하므로 기본은 분기 없음.
+    // 2026-12-29: detail만 사용자가 한글로 수정·저장하며 id=4/5가 본문 미사용으로 간주돼
+    // 지워져서, gold 정의를 새 id=5(빈칸)/6(채움)으로 header.xml에 복원하고 그 variant만
+    // 따로 분기했다(다른 4개 variant는 아직 안 고쳤으니 그대로 4/5 유지).
+    const isDetailVariant = variant === "detail";
     ({ xml: scheduleTableXml } = scheduleTableLib.buildScheduleTableXml({
       categories: ROAD_SCHEDULE_CATEGORIES,
       totalDays: 과업기간일수,
       weights: ROAD_SCHEDULE_WEIGHTS,
       usableWidth: ROAD_USABLE_WIDTH,
-      emptyBorderFillIDRef: "4",
-      filledBorderFillIDRef: "5",
-      tblBorderFillIDRef: "4",
+      emptyBorderFillIDRef: isDetailVariant ? "5" : "4",
+      filledBorderFillIDRef: isDetailVariant ? "6" : "5",
+      tblBorderFillIDRef: isDetailVariant ? "5" : "4",
     }));
   }
 
@@ -14209,6 +14216,7 @@ exports.generateCombinedDocuments = onCall({ memory: "512MiB", timeoutSeconds: 6
 // 1회성 시딩 함수(seedNewBasketsDec26)는 Firestore 업로드 완료 후 제거함(기존 관례와 동일) —
 // 2026-12-26, 신규 6개 바구니(64~70번, 67번 제외) 11개 criteria 컬렉션
 // (22+69+11+15+30+22+7+297+7+24+7=511건) 업로드 완료.
+
 
 
 
