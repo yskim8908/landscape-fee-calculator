@@ -71,11 +71,15 @@ function computeCriteriaResult(criteriaRows, input) {
       grades[g] = round2((Number(row.grades[g]) || 0) * multiplier);
     });
 
+    // 이 바구니는 보정계수 개념이 없다(환산계수만 적용) — "5.투입인원수 산정" 탭 칸 분리용으로
+    // 보정계수는 1(적용 없음)로 고정(2026-12-27 추가).
     return {
       업무구분: row.업무구분,
       세부항목: row.세부항목 || "",
       단위: row.단위,
       grades,
+      환산계수: multiplier,
+      보정계수: 1,
       적용배율: multiplier,
       비고: `환산계수${row.환산계수 || "없음"}`,
     };

@@ -110,7 +110,8 @@ function computeCriteriaResult(variant, criteriaRows, input) {
       if (row.환산계수코드 === 1) envFactor = areaFactor(input.면적);
       else envFactor = 1; // 코드 2 또는 없음 = 식 단위 고정값
     }
-    const multiplier = round3(envFactor * (row.보정계수적용 ? corr : 1));
+    const 보정계수값 = row.보정계수적용 ? corr : 1;
+    const multiplier = round3(envFactor * 보정계수값);
 
     const grades = {};
     GRADES.forEach((g) => {
@@ -118,10 +119,13 @@ function computeCriteriaResult(variant, criteriaRows, input) {
       grades[g] = round2(base * multiplier);
     });
 
+    // 환산계수/보정계수는 "5.투입인원수 산정" 탭 칸 분리용(2026-12-27 추가), 적용배율은 기존 호환용.
     return {
       업무구분: row.업무구분,
       단위: row.단위,
       grades,
+      환산계수: envFactor,
+      보정계수: 보정계수값,
       적용배율: multiplier,
       비고: row.보정계수적용 ? (isBf ? "업무난이도·시설면적 보정 적용" : "성격·난이도 보정 적용") : "보정 없음",
     };

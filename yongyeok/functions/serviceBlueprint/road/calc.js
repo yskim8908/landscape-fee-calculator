@@ -375,23 +375,29 @@ function computeCriteriaResult(variant, criteriaRows, input, reductionRows = [])
       envFactor = 1; // 환산계수 없음
     }
 
-    let multiplier = envFactor;
+    // row.보정계수는 입력데이터 필드명(어떤 보정항목이 이 품목에 해당하는지 담은 불린 객체) —
+    // 계산된 최종 보정배율은 이름이 겹치지 않게 "보정계수값"으로 둔다.
+    let 보정계수값 = 1;
     Object.keys(row.보정계수 || {}).forEach((key) => {
-      if (row.보정계수[key] && corr[key] != null) multiplier *= corr[key];
+      if (row.보정계수[key] && corr[key] != null) 보정계수값 *= corr[key];
     });
-    multiplier = round3(multiplier);
+    보정계수값 = round3(보정계수값);
+    const multiplier = round3(envFactor * 보정계수값);
 
     const grades = {};
     GRADES.forEach((g) => {
       grades[g] = round2(adjustedGrades[g] * multiplier);
     });
 
+    // 환산계수/보정계수값은 "5.투입인원수 산정" 탭 칸 분리용(2026-12-27 추가), 적용배율은 기존 호환용.
     return {
       phase: row.phase,
       업무구분: row.업무구분,
       세부항목: row.세부항목 || "",
       단위: row.단위,
       grades,
+      환산계수: envFactor,
+      보정계수: 보정계수값,
       적용배율: multiplier,
       비고: [note, reductionNotes.length ? `(${[...new Set(reductionNotes)].join(", ")})` : ""].filter(Boolean).join(" "),
     };

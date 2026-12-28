@@ -136,12 +136,14 @@ function computeDiagnosisResult(criteriaRows, input) {
   const relayElementFactor = resolveRelayElementFactorCh2(input.계전요소수);
 
   return criteriaRows.map((row) => {
-    let 적용배율 = resolveDiagnosisAlpha(row.환산계수, N[row.환산계수]);
-    if (row.보정설비전압) 적용배율 *= voltageFactor;
-    if (row.보정환경조건) 적용배율 *= envFactor;
-    if (row.보정계전기종류) 적용배율 *= relayTypeFactor;
-    if (row.보정계전요소수) 적용배율 *= relayElementFactor;
-    적용배율 = round3(적용배율);
+    const 환산계수값 = resolveDiagnosisAlpha(row.환산계수, N[row.환산계수]);
+    let 보정계수값 = 1;
+    if (row.보정설비전압) 보정계수값 *= voltageFactor;
+    if (row.보정환경조건) 보정계수값 *= envFactor;
+    if (row.보정계전기종류) 보정계수값 *= relayTypeFactor;
+    if (row.보정계전요소수) 보정계수값 *= relayElementFactor;
+    보정계수값 = round3(보정계수값);
+    const 적용배율 = round3(환산계수값 * 보정계수값);
 
     const grades = {};
     GRADES.forEach((g) => {
@@ -157,11 +159,14 @@ function computeDiagnosisResult(criteriaRows, input) {
       row.보정계전요소수 ? `계전요소수×${relayElementFactor}` : null,
     ].filter(Boolean).join(", ");
 
+    // 환산계수/보정계수는 "5.투입인원수 산정" 탭 칸 분리용(2026-12-27 추가), 적용배율은 기존 호환용.
     return {
       업무구분: row.업무구분,
       세부항목: row.세부항목 || "",
       단위: row.단위,
       grades,
+      환산계수: 환산계수값,
+      보정계수: 보정계수값,
       적용배율,
       비고,
     };
@@ -203,9 +208,9 @@ function computeSystemAnalysisResult(criteriaRows, input) {
   const relayElementFactor = resolveRelayElementFactorCh3(input.계전요소수);
 
   return criteriaRows.map((row) => {
-    let 적용배율 = resolveSystemAnalysisAlpha(row.환산계수, N[row.환산계수]);
-    if (row.보정계전요소수) 적용배율 *= relayElementFactor;
-    적용배율 = round3(적용배율);
+    const 환산계수값 = resolveSystemAnalysisAlpha(row.환산계수, N[row.환산계수]);
+    const 보정계수값 = row.보정계전요소수 ? round3(relayElementFactor) : 1;
+    const 적용배율 = round3(환산계수값 * 보정계수값);
 
     const grades = {};
     GRADES.forEach((g) => {
@@ -218,11 +223,14 @@ function computeSystemAnalysisResult(criteriaRows, input) {
       row.보정계전요소수 ? `계전요소수×${relayElementFactor}` : null,
     ].filter(Boolean).join(", ");
 
+    // 환산계수/보정계수는 "5.투입인원수 산정" 탭 칸 분리용(2026-12-27 추가), 적용배율은 기존 호환용.
     return {
       업무구분: row.업무구분,
       세부항목: "",
       단위: row.단위,
       grades,
+      환산계수: 환산계수값,
+      보정계수: 보정계수값,
       적용배율,
       비고,
     };

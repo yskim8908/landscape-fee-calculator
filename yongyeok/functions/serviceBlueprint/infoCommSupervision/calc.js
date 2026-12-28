@@ -215,44 +215,51 @@ function publicHousingFactorApartment(input) {
 }
 
 function computeRow(variant, row, input) {
-  let multiplier;
+  let conv;
+  let corr;
   let 비고;
   if (variant === "general") {
-    const conv = conversionFactorGeneral(row.환산계수, input);
-    let corr = 1;
+    conv = conversionFactorGeneral(row.환산계수, input);
+    corr = 1;
     (row.보정계수 || []).forEach((code) => {
       corr *= correctionFactorGeneral(code, input);
     });
-    multiplier = round3(conv * corr);
     비고 = `환산계수${row.환산계수}, 보정계수${(row.보정계수 || []).join("·") || "없음"}`;
   } else if (variant === "apartment") {
-    const conv = conversionFactorApartment(row.환산계수, input);
-    let corr = 1;
+    conv = conversionFactorApartment(row.환산계수, input);
+    corr = 1;
     (row.보정계수 || []).forEach((code) => {
       if (code === "㉮") corr *= publicHousingFactorApartment(input);
     });
-    multiplier = round3(conv * corr);
     비고 = `환산계수${row.환산계수}${(row.보정계수 || []).length ? ", 보정계수㉮" : ""}`;
   } else {
     throw new Error(`알 수 없는 variant입니다: ${variant}`);
   }
+  // multiplier는 원래 코드와 똑같이 "반올림 안 한 corr"로 계산한다(기존 투입인원수 값을
+  // 한 글자도 안 바꾸려는 목적) — corr은 "환산계수/보정계수" 칸에 보여주기 위한 반올림본일 뿐,
+  // 실제 배율 계산에는 안 쓴다.
+  const multiplier = round3(conv * corr);
+  corr = round3(corr);
 
   // 원문 제1장 1-4 5) — 각 기본업무별 투입인원수는 소수점 둘째 자리에서 반올림.
   const 기준등급환산투입인원 = round2((Number(row.기준인원수) || 0) * multiplier);
-  return { multiplier, 기준등급환산투입인원, 비고 };
+  return { conv, corr, multiplier, 기준등급환산투입인원, 비고 };
 }
 
 // 제2장 다. 주5 — "고급감리원"으로 산정된 투입인원수를 해당 사업의 "책임감리원 등급"으로
 // 노임단가비를 이용해 환산한다: 대상등급 투입인원수 = 고급감리원 투입인원수 × (고급기술자 노임단가
 // ÷ 대상등급 노임단가). 제3장(apartment)은 원문에 이런 환산식이 없어 그대로(비율 변환 없이) 쓴다
 // (위 파일 상단 주석 3번 참고, 확인 필요).
-function resolveGradeInvestment(variant, 기준등급환산투입인원, targetGrade, wageByGrade) {
-  if (variant === "apartment") return 기준등급환산투입인원;
-  if (targetGrade === "고급감리원") return 기준등급환산투입인원;
+function resolveGradeRatio(variant, targetGrade, wageByGrade) {
+  if (variant === "apartment") return 1;
+  if (targetGrade === "고급감리원") return 1;
   const 고급단가 = Number(wageByGrade && wageByGrade["고급감리원"]) || 0;
   const 대상단가 = Number(wageByGrade && wageByGrade[targetGrade]) || 0;
-  if (!고급단가 || !대상단가) return 기준등급환산투입인원; // 노임단가 미입력 시 환산 보류(원값 그대로)
-  return round2(기준등급환산투입인원 * (고급단가 / 대상단가));
+  if (!고급단가 || !대상단가) return 1; // 노임단가 미입력 시 환산 보류(원값 그대로)
+  return 고급단가 / 대상단가;
+}
+function resolveGradeInvestment(variant, 기준등급환산투입인원, targetGrade, wageByGrade) {
+  return round2(기준등급환산투입인원 * resolveGradeRatio(variant, targetGrade, wageByGrade));
 }
 
 /**
@@ -272,14 +279,21 @@ function computeCriteriaResult(variant, criteriaRows, input, targetGrade, wageBy
   const rows = filterApplicableRows(variant, criteriaRows, input);
 
   return rows.map((row) => {
-    const { multiplier, 기준등급환산투입인원, 비고 } = computeRow(variant, row, input);
+    const { conv, corr, multiplier, 기준등급환산투입인원, 비고 } = computeRow(variant, row, input);
     const role = row.역할 || "책임감리원"; // general엔 역할 구분이 없어 책임감리원으로 통일
     const grade = role === "보조감리원" ? targetGrade.보조감리원등급 : targetGrade.책임감리원등급;
+    const gradeRatio = resolveGradeRatio(variant, grade, wageByGrade);
     const 투입인원 = resolveGradeInvestment(variant, 기준등급환산투입인원, grade, wageByGrade);
 
     const grades = {};
+    // "5.투입인원수 산정" 탭은 등급칸(기준치)×환산계수×보정계수를 한 번만 곱해서 투입인원을
+    // 복원해야 하므로, "기준치" 칸엔 이미 배율이 다 적용된 최종값이 아니라 원본 기준인원수를
+    // 넣는다(2026-12-27, 탭5가 criteriaResult.grades를 그대로 가져다 쓰면서 배율을 한 번 더
+    // 곱하는 바람에 숫자가 제곱으로 틀어지던 버그를 같이 잡는다).
+    const 기준grades = {};
     GRADES.forEach((g) => {
       grades[g] = g === grade ? 투입인원 : 0;
+      기준grades[g] = g === grade ? Number(row.기준인원수) || 0 : 0;
     });
 
     return {
@@ -288,6 +302,11 @@ function computeCriteriaResult(variant, criteriaRows, input, targetGrade, wageBy
       역할: role,
       단위: row.단위,
       grades,
+      기준grades,
+      환산계수: conv,
+      // 보정계수 칸엔 "보정계수"뿐 아니라 등급환산비(고급감리원→대상등급 노임단가비)까지 묶어서
+      // 넣는다 — 원문 공식 자체가 그 둘을 곱한 값이라, 둘을 나눠 봐야 의미가 더 쪼개지지 않는다.
+      보정계수: round3(corr * gradeRatio),
       적용배율: multiplier,
       비고,
       정의: row.정의 || "",

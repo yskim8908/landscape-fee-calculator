@@ -78,6 +78,12 @@ function computeCriteriaResult(criteriaRows, area, corrections) {
 
   return criteriaRows.map((row) => {
     const a1 = alpha1(row.환산계수, area);
+    let 보정계수 = 1;
+    if (row.보정가) 보정계수 *= factor가;
+    if (row.보정나) 보정계수 *= factor나;
+    if (row.보정다) 보정계수 *= factor다;
+    if (row.보정라) 보정계수 *= factor라;
+    보정계수 = Math.round(보정계수 * 1e6) / 1e6;
     const grades = {};
     for (const g of GRADES) {
       const base = row.grades[g];
@@ -85,14 +91,11 @@ function computeCriteriaResult(criteriaRows, area, corrections) {
         grades[g] = 0;
         continue;
       }
-      let v = base * a1;
-      if (row.보정가) v *= factor가;
-      if (row.보정나) v *= factor나;
-      if (row.보정다) v *= factor다;
-      if (row.보정라) v *= factor라;
-      grades[g] = round2(v);
+      grades[g] = round2(base * a1 * 보정계수);
     }
-    return { 업무구분: row.업무구분, 단위: row.단위, grades, α1: a1 };
+    // α1은 기존 호환용(적용계수 블록이 참조), 환산계수/보정계수는 "5.투입인원수 산정" 탭에
+    // 칸을 분리해 보여주려고 추가(2026-12-27) — α1과 환산계수는 항상 같은 값이다.
+    return { 업무구분: row.업무구분, 단위: row.단위, grades, α1: a1, 환산계수: a1, 보정계수 };
   });
 }
 

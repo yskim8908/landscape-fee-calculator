@@ -499,14 +499,24 @@ function buildListSheet(ws, { title, columns, rows, totalColumns = [], totalLabe
 
 // "투입인원수 산정" 전용 포장 — "업무구분 + 단위 + 등급별 인원(기준치) + 적용배율 + 기간 +
 // 계 + 금액" 모양은 바구니가 달라도 항상 같다.
-function buildLaborEstimateSheet(ws, { GRADES, rows }) {
+// splitFactors:true면 "적용배율" 한 칸 대신 "환산계수"·"보정계수" 두 칸으로 쪼개서 보여준다
+// (2026-12-27, 환경영향평가·재해위험성 검토 시범 적용 — 사용자가 "적용배율"이라는 뭉뚱그린
+// 숫자만 보고는 어떤 계수가 적용됐는지 알 수 없다고 지적해서 도입. 환산계수 개념이 없는
+// 바구니는 그 칸에 1을 넣어 "적용 없음"을 나타낸다 — 빈칸으로 두면 곱셈 수식이 0이 돼버림).
+function buildLaborEstimateSheet(ws, { GRADES, rows, splitFactors = false }) {
+  const factorColumns = splitFactors
+    ? [
+        { key: "환산계수", type: "qty", header: "환산계수", width: 10 },
+        { key: "보정계수", type: "qty", header: "보정계수", width: 10 },
+      ]
+    : [{ key: "적용배율", type: "qty", header: "적용배율", width: 10 }];
   buildListSheet(ws, {
     title: "투 입 인 원 수   산 정",
     columns: [
       { key: "업무구분", type: "name", header: "업 무 구 분" },
       { key: "단위", type: "unit", header: "단 위", width: 8 },
       ...GRADES.map((g) => ({ key: g, type: "qty", header: `${g}\n(기준치)`, width: 11 })),
-      { key: "적용배율", type: "qty", header: "적용배율", width: 10 },
+      ...factorColumns,
       { key: "기간", type: "qty", header: "기간", width: 8 },
       { key: "계", type: "qty", header: "계", width: 10 },
       { key: "금액", type: "amount", header: "금 액", width: 14 },
@@ -525,17 +535,32 @@ const WAGE_RANGE = "$A$3:$H$10"; // 노임단가표 8등급(기술사~초급숙�
 // (환산계수×보정계수를 전부 곱한 값 — 숫자 그대로 줘도 되고, 다른 탭을 가리키는
 // formulaCell을 줘도 된다)을 넣으면, 등급 칸 바로 뒤에 놓일 적용배율 칸까지 포함해서
 // "계"(SUM×배율)와 "금액"(VLOOKUP×배율×기간) 수식을 셀 주소에 맞춰 만들어준다.
-function buildLaborRows(items, GRADES, wageByGrade, sectorColIdx, startRow = 3, wageKeyByGrade = {}) {
-  const factorCol = gradeColLetter(GRADES.length); // 등급 칸 바로 다음 칸 = 적용배율
-  const periodCol = gradeColLetter(GRADES.length + 1); // 적용배율 다음 칸 = 기간
+// splitFactors:true면 item.적용배율 대신 item.환산계수·item.보정계수 두 값을 받아서
+// 그 둘을 곱한 게 multiplier가 되고, 수식도 "등급칸×환산계수칸×보정계수칸"으로 3항 곱이 된다
+// (buildLaborEstimateSheet의 splitFactors와 반드시 같이 켜야 칸 위치가 맞는다).
+function buildLaborRows(items, GRADES, wageByGrade, sectorColIdx, startRow = 3, wageKeyByGrade = {}, { splitFactors = false } = {}) {
+  const factorColCount = splitFactors ? 2 : 1;
+  const factorCol = gradeColLetter(GRADES.length); // 등급 칸 바로 다음 칸 = 환산계수(또는 적용배율)
+  const factor2Col = splitFactors ? gradeColLetter(GRADES.length + 1) : null; // 보정계수
+  const periodCol = gradeColLetter(GRADES.length + factorColCount); // 계수 칸(들) 다음 칸 = 기간
   const wageKey = (g) => wageKeyByGrade[g] || g;
   let 직접인건비 = 0;
   const rows = items.map((item, idx) => {
     const r = startRow + idx;
-    // 적용배율을 안 주면(과업별 계수가 없는 바구니) 1로 본다 — 엑셀 칸도 반드시 숫자를
-    // 넣어둔다, 빈칸으로 두면 수식에서 0으로 취급돼 금액이 통째로 0이 돼 버린다.
-    const 적용배율 = item.적용배율 ?? 1;
-    const multiplier = typeof 적용배율 === "object" ? 적용배율.result : 적용배율;
+    let multiplier;
+    let 환산계수, 보정계수, 적용배율;
+    if (splitFactors) {
+      // 환산계수/보정계수를 안 주면(해당 바구니에 그 개념이 없으면) 1로 본다 — 엑셀 칸도
+      // 반드시 숫자를 넣어둔다, 빈칸으로 두면 수식에서 0으로 취급돼 금액이 통째로 0이 돼 버린다.
+      환산계수 = item.환산계수 ?? 1;
+      보정계수 = item.보정계수 ?? 1;
+      const 환산계수값 = typeof 환산계수 === "object" ? 환산계수.result : 환산계수;
+      const 보정계수값 = typeof 보정계수 === "object" ? 보정계수.result : 보정계수;
+      multiplier = 환산계수값 * 보정계수값;
+    } else {
+      적용배율 = item.적용배율 ?? 1;
+      multiplier = typeof 적용배율 === "object" ? 적용배율.result : 적용배율;
+    }
     // 운영 계산엔진(calc.js)은 "기준치×배율"로 나온 등급별 인원수를 소수 2자리로 반올림한
     // 뒤에야 노임단가를 곱한다 — 그 반올림 지점을 그대로 맞춰야 한다.
     const adjustedByGrade = {};
@@ -545,13 +570,20 @@ function buildLaborRows(items, GRADES, wageByGrade, sectorColIdx, startRow = 3, 
     const amount = Math.round(rawAmount * 100) / 100;
     직접인건비 += amount;
 
-    const sumFormula = GRADES.map((g, i) => `ROUND(${gradeColLetter(i)}${r}*${factorCol}${r},2)`).join("+");
+    const factorTerm = (i) =>
+      splitFactors ? `${gradeColLetter(i)}${r}*${factorCol}${r}*${factor2Col}${r}` : `${gradeColLetter(i)}${r}*${factorCol}${r}`;
+    const sumFormula = GRADES.map((g, i) => `ROUND(${factorTerm(i)},2)`).join("+");
     const amtTerms = GRADES.map(
-      (g, i) =>
-        `ROUND(${gradeColLetter(i)}${r}*${factorCol}${r},2)*VLOOKUP("${wageKey(g)}",'${WAGE_SHEET}'!${WAGE_RANGE},${sectorColIdx},FALSE)`
+      (g, i) => `ROUND(${factorTerm(i)},2)*VLOOKUP("${wageKey(g)}",'${WAGE_SHEET}'!${WAGE_RANGE},${sectorColIdx},FALSE)`
     ).join("+");
 
-    const row = { 업무구분: item.업무구분, 단위: item.단위, 기간: item.기간, 적용배율, 조정됨: item.조정됨 };
+    const row = { 업무구분: item.업무구분, 단위: item.단위, 기간: item.기간, 조정됨: item.조정됨 };
+    if (splitFactors) {
+      row["환산계수"] = 환산계수;
+      row["보정계수"] = 보정계수;
+    } else {
+      row["적용배율"] = 적용배율;
+    }
     GRADES.forEach((g) => (row[g] = item.counts[g] ?? ""));
     row["계"] = formulaCell(sumFormula, sumCounts);
     row["금액"] = formulaCell(`ROUND((${amtTerms})*${periodCol}${r},2)`, amount);

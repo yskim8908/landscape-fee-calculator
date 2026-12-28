@@ -116,11 +116,12 @@ function computeCriteriaResult(criteriaRows, variant, scale, thresholdValue, isH
 
   return criteriaRows.map((row) => {
     const a = alpha(row.환산계수, variant, scale, thresholdValue, isHarborOuterFacility);
-    let 적용배율 = a;
-    if (row.보정기간) 적용배율 *= factor기간;
-    if (row.보정횟수) 적용배율 *= factor횟수;
-    if (row.보정등급) 적용배율 *= factor등급;
-    적용배율 = round3(적용배율);
+    let 보정계수 = 1;
+    if (row.보정기간) 보정계수 *= factor기간;
+    if (row.보정횟수) 보정계수 *= factor횟수;
+    if (row.보정등급) 보정계수 *= factor등급;
+    보정계수 = round3(보정계수);
+    const 적용배율 = round3(a * 보정계수);
 
     const grades = {};
     for (const g of GRADES) {
@@ -133,7 +134,8 @@ function computeCriteriaResult(criteriaRows, variant, scale, thresholdValue, isH
       row.보정횟수 ? `조사횟수×${factor횟수}` : null,
       row.보정등급 ? `등급×${factor등급}` : null,
     ].filter(Boolean).join(", ");
-    return { 업무구분: row.업무구분, 단위: row.단위, grades, 적용배율, 비고 };
+    // 환산계수/보정계수는 "5.투입인원수 산정" 탭 칸 분리용(2026-12-27 추가), 적용배율은 기존 호환용.
+    return { 업무구분: row.업무구분, 단위: row.단위, grades, 환산계수: a, 보정계수, 적용배율, 비고 };
   });
 }
 

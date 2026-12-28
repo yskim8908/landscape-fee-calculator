@@ -89,9 +89,8 @@ function computeCriteriaResult(criteriaRows, variant, 공사비, 시설물배수
 
   return criteriaRows.map((row) => {
     const a = alpha(row.환산계수, variant, 공사비, 교육협의횟수);
-    let 적용배율 = a;
-    if (row.보정시설물유형) 적용배율 *= 시설물배수;
-    적용배율 = round3(적용배율);
+    const 보정계수 = row.보정시설물유형 ? 시설물배수 : 1;
+    const 적용배율 = round3(a * 보정계수);
 
     const grades = {};
     for (const g of GRADES) {
@@ -99,7 +98,8 @@ function computeCriteriaResult(criteriaRows, variant, 공사비, 시설물배수
       grades[g] = base <= 0 ? 0 : round2(base * 적용배율);
     }
     const 비고 = [`환산계수${row.환산계수 || "없음"}`, row.보정시설물유형 ? `시설물유형×${시설물배수}` : null].filter(Boolean).join(", ");
-    return { 업무구분: row.업무구분, 단위: row.단위, grades, 적용배율, 비고 };
+    // 환산계수/보정계수는 "5.투입인원수 산정" 탭 칸 분리용(2026-12-27 추가), 적용배율은 기존 호환용.
+    return { 업무구분: row.업무구분, 단위: row.단위, grades, 환산계수: a, 보정계수, 적용배율, 비고 };
   });
 }
 

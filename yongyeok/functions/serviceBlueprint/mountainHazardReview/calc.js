@@ -91,8 +91,12 @@ function computeCriteriaResult(criteriaRows, input) {
   const rows = filterApplicableRows(criteriaRows, input);
   return rows.map((row) => {
     const code = Number(row.환산계수) || 0;
-    let multiplier = resolveFactor(code, input);
-    if (row.보정조사수준) multiplier = round3(multiplier * corr);
+    const 환산계수값 = resolveFactor(code, input);
+    // "보정계수"는 row.보정조사수준(4.1 품목에만 해당)이 아니면 적용 안 된 것 — 1로 둔다
+    // ("5.투입인원수 산정" 탭에 칸을 분리해 보여주려고 2026-12-27에 추가, 빈칸이면 곱셈
+    // 수식이 0이 돼버리니 "적용 없음=1"로 표시).
+    const 보정계수값 = row.보정조사수준 ? corr : 1;
+    const multiplier = round3(환산계수값 * 보정계수값);
 
     const grades = {};
     GRADES.forEach((g) => {
@@ -104,6 +108,8 @@ function computeCriteriaResult(criteriaRows, input) {
       세부항목: row.세부항목 || "",
       단위: row.단위,
       grades,
+      환산계수: 환산계수값,
+      보정계수: 보정계수값,
       적용배율: multiplier,
       비고: "",
     };

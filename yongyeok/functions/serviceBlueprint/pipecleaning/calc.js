@@ -81,6 +81,12 @@ function computeCriteriaResult(criteriaRows, length, diameter, method) {
 
   return criteriaRows.map((row) => {
     const a = computeAlpha(row.환산계수, length);
+    let 보정계수 = 1;
+    if (row.보정관경) 보정계수 *= D;
+    if (method === "플러싱" && row.보정플러싱) 보정계수 *= methodFactor;
+    else if (method === "피그및맥동류세척" && row.보정피그맥동류) 보정계수 *= methodFactor;
+    else if (method === "기타공법" && row.보정기타공법) 보정계수 *= methodFactor;
+    보정계수 = Math.round(보정계수 * 1e6) / 1e6;
     const grades = {};
     for (const g of GRADES) {
       const base = Number(row.grades[g]) || 0;
@@ -88,14 +94,10 @@ function computeCriteriaResult(criteriaRows, length, diameter, method) {
         grades[g] = 0;
         continue;
       }
-      let v = base * a;
-      if (row.보정관경) v *= D;
-      if (method === "플러싱" && row.보정플러싱) v *= methodFactor;
-      else if (method === "피그및맥동류세척" && row.보정피그맥동류) v *= methodFactor;
-      else if (method === "기타공법" && row.보정기타공법) v *= methodFactor;
-      grades[g] = round2(v);
+      grades[g] = round2(base * a * 보정계수);
     }
-    return { 업무구분: row.업무구분, 세부항목: row.세부항목, 단위: row.단위, grades, α: a };
+    // α는 기존 호환용, 환산계수/보정계수는 "5.투입인원수 산정" 탭 칸 분리용(2026-12-27 추가).
+    return { 업무구분: row.업무구분, 세부항목: row.세부항목, 단위: row.단위, grades, α: a, 환산계수: a, 보정계수 };
   });
 }
 

@@ -104,22 +104,27 @@ function computeCriteriaResult(criteriaRows, input) {
 
   return rows.map((row) => {
     const code = Number(row.환산계수) || 0;
-    let multiplier = resolveFactor(code, input);
-    if (row.보정시설수) multiplier *= corr.보정시설수;
-    if (row.보정마을수) multiplier *= corr.보정마을수;
-    if (row.보정인구수) multiplier *= corr.보정인구수;
-    multiplier = round3(multiplier);
+    const envFactor = resolveFactor(code, input);
+    let 보정계수값 = 1;
+    if (row.보정시설수) 보정계수값 *= corr.보정시설수;
+    if (row.보정마을수) 보정계수값 *= corr.보정마을수;
+    if (row.보정인구수) 보정계수값 *= corr.보정인구수;
+    보정계수값 = round3(보정계수값);
+    const multiplier = round3(envFactor * 보정계수값);
 
     const grades = {};
     GRADES.forEach((g) => {
       grades[g] = round2((Number(row.grades[g]) || 0) * multiplier);
     });
 
+    // 환산계수/보정계수값은 "5.투입인원수 산정" 탭 칸 분리용(2026-12-27 추가), 적용배율은 기존 호환용.
     return {
       업무구분: row.업무구분,
       세부항목: row.세부항목 || "",
       단위: row.단위,
       grades,
+      환산계수: envFactor,
+      보정계수: 보정계수값,
       적용배율: multiplier,
       비고: "",
     };

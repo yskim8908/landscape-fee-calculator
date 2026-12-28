@@ -213,15 +213,17 @@ function computeCriteriaResult(variant, criteriaRows, quantitiesByCode = {}, fac
   return criteriaRows.map((row) => {
     const code = row.환산계수;
     const qty = quantitiesByCode[code] || {};
-    let factor = code == null ? 1 : resolveFactor(variant, code, qty);
+    const envFactor = code == null ? 1 : resolveFactor(variant, code, qty);
 
     let corrNote = "";
+    let 보정계수값 = 1;
     if (row.보정계수_시설특성) {
       const key = facilityByCode[code] || "그외설비";
       const corr = FACILITY_CORRECTION[key] != null ? FACILITY_CORRECTION[key] : 1.0;
-      factor = round4(factor * corr);
+      보정계수값 = corr;
       corrNote = `시설특성(${key})×${corr}`;
     }
+    const factor = round4(envFactor * 보정계수값);
 
     const grades = {};
     GRADES.forEach((g) => {
@@ -229,11 +231,14 @@ function computeCriteriaResult(variant, criteriaRows, quantitiesByCode = {}, fac
       grades[g] = base <= 0 ? 0 : round2(base * factor);
     });
 
+    // 환산계수/보정계수는 "5.투입인원수 산정" 탭 칸 분리용(2026-12-27 추가), 적용배율은 기존 호환용.
     return {
       업무구분: row.업무구분 || "",
       세부항목: row.세부항목 || "",
       단위: row.단위,
       grades,
+      환산계수: envFactor,
+      보정계수: 보정계수값,
       적용배율: factor,
       환산계수코드: code,
       비고: [row.환산계수 != null ? `환산계수${row.환산계수}` : null, corrNote || null]

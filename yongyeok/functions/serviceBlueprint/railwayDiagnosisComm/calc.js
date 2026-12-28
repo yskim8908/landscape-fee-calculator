@@ -156,11 +156,12 @@ function computeCriteriaResult(variant, criteriaRows, input) {
   return criteriaRows.map((row) => {
     const envFactor = resolveCode(variant, row.환산계수, input);
 
-    let multiplier = envFactor;
+    let 보정계수값 = 1;
     Object.keys(row.보정계수 || {}).forEach((key) => {
-      if (row.보정계수[key] && corr[key] != null) multiplier *= corr[key];
+      if (row.보정계수[key] && corr[key] != null) 보정계수값 *= corr[key];
     });
-    multiplier = round3(multiplier);
+    보정계수값 = round3(보정계수값);
+    const multiplier = round3(envFactor * 보정계수값);
 
     const grades = {};
     GRADES.forEach((g) => {
@@ -168,11 +169,14 @@ function computeCriteriaResult(variant, criteriaRows, input) {
       grades[g] = base <= 0 ? 0 : round2(base * multiplier);
     });
 
+    // 환산계수/보정계수값은 "5.투입인원수 산정" 탭 칸 분리용(2026-12-27 추가), 적용배율은 기존 호환용.
     return {
       업무구분: row.업무구분,
       세부항목: row.세부항목 || "",
       단위: row.단위,
       grades,
+      환산계수: envFactor,
+      보정계수: 보정계수값,
       적용배율: multiplier,
       비고: `환산계수 ${row.환산계수 || "없음"}`,
       정의: row.정의 || "",
