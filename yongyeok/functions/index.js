@@ -98,19 +98,24 @@ function escapeXml(str) {
 // 완료 시 실제로 다운로드될 파일과 미리보기가 항상 100% 똑같다(별도 템플릿/파서를 안 만든 이유).
 // 표(<hp:tbl>, 예: 예정공정표) 안의 "막대" 칸은 글자가 없는 빈 문단이라, 일반 문단 추출로는
 // 사이드바에 빈 줄만 남고 표 내용이 사실상 사라진다(2026-12-27, Ⅳ.예정공정표 도입 시 발견).
-// borderFillIDRef="5"로 칠해진 칸을 "막대 칸"으로 간주해, 행마다 "라벨 : 시작~끝주차" 한 줄
-// 요약으로 바꿔 보여준다 — 헤더 행(막대 칸이 하나도 없는 행)은 건너뛴다.
+// "채움색" borderFillIDRef를 바구니마다 하드코딩(예: "5")으로 가정하지 않는다 — 2026-12-28
+// 교통영향평가처럼 한글 재저장으로 borderFill id가 다른 번호(예: "6")로 바뀌는 바구니가 실제로
+// 생겨서, 숫자를 고정하면 그 바구니만 미리보기가 조용히 빈 줄로 나온다(2026-12-29 발견). 대신
+// 첫 행(헤더 행)은 scheduleTableLibrary가 전부 "빈칸" id로만 칠한다는 규칙을 이용해, 헤더 행의
+// borderFillIDRef를 "빈칸 id"로 읽어두고 그 값과 다른 칸만 "막대 칸"으로 판정한다.
 function summarizeScheduleTable(tblXml) {
   const lines = [];
+  let emptyId = null;
   for (const tr of tblXml.matchAll(/<hp:tr>([\s\S]*?)<\/hp:tr>/g)) {
     const cells = [...tr[1].matchAll(/<hp:tc\b[^>]*borderFillIDRef="(\d+)"[^>]*>([\s\S]*?)<\/hp:tc>/g)];
     if (!cells.length) continue;
+    if (emptyId === null) { emptyId = cells[0][1]; continue; } // 첫 행 = 헤더 행, 전부 빈칸 id
     const labelMatch = cells[0][2].match(/<hp:t>([^<]*)<\/hp:t>/);
     const label = labelMatch ? labelMatch[1] : "";
     const filledIdx = [];
-    cells.forEach((c, i) => { if (i > 0 && c[1] === "5") filledIdx.push(i); });
+    cells.forEach((c, i) => { if (i > 0 && c[1] !== emptyId) filledIdx.push(i); });
     if (!filledIdx.length) continue;
-    lines.push(`${label} : ${Math.min(...filledIdx)}~${Math.max(...filledIdx)}주차`);
+    lines.push(`${label} : ${Math.min(...filledIdx)}~${Math.max(...filledIdx)}개월`);
   }
   return lines;
 }
@@ -14204,6 +14209,8 @@ exports.generateCombinedDocuments = onCall({ memory: "512MiB", timeoutSeconds: 6
 // 1회성 시딩 함수(seedNewBasketsDec26)는 Firestore 업로드 완료 후 제거함(기존 관례와 동일) —
 // 2026-12-26, 신규 6개 바구니(64~70번, 67번 제외) 11개 criteria 컬렉션
 // (22+69+11+15+30+22+7+297+7+24+7=511건) 업로드 완료.
+
+
 
 
 

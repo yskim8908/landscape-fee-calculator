@@ -2,28 +2,31 @@
 // 막대 구간은 과업기간(일수) 입력값에 따라 매 생성 시점에 달라지므로, 표 XML 자체를 템플릿
 // 파일에 미리 박아둘 수 없다 — 매번 이 모듈로 다시 계산해서 끼워넣는다. 날짜·배율 계산은 전부
 // 결정적 로직(AI 없음), 이 원칙은 산출내역서 계산 로직과 동일하게 유지한다.
+// 2026-12-29: 주간(7일) 단위는 과업기간이 길어지면(예: 1년 이상) 칸이 수십 개로 늘어나 표가
+// 지나치게 빽빽해지는 문제가 있어, 월간(30일) 단위로 전환했다 — 모든 바구니가 이 모듈을
+// 공유하므로 전 바구니에 동일하게 적용된다.
 
-// 중구분(업무구분) 목록과 가중치(합이 1이 아니어도 비율로 정규화됨)로 주차별 막대 구간을 계산한다.
-// 이전 막대와 겹치면 그 다음 주차부터 시작하도록 밀어서 겹침을 방지한다.
+// 중구분(업무구분) 목록과 가중치(합이 1이 아니어도 비율로 정규화됨)로 월별 막대 구간을 계산한다.
+// 이전 막대와 겹치면 그 다음 개월부터 시작하도록 밀어서 겹침을 방지한다.
 function buildScheduleRows(categories, totalDays, weights) {
-  const weeksCount = Math.max(1, Math.ceil(Number(totalDays) / 7));
+  const monthsCount = Math.max(1, Math.ceil(Number(totalDays) / 30));
   const w = Array.isArray(weights) && weights.length === categories.length
     ? weights
     : categories.map(() => 1);
   const sum = w.reduce((a, b) => a + b, 0);
   let cum = 0;
   const rows = categories.map((label, i) => {
-    const start = Math.max(1, Math.round(cum * weeksCount) + 1);
+    const start = Math.max(1, Math.round(cum * monthsCount) + 1);
     cum += w[i] / sum;
-    let end = Math.max(start, Math.round(cum * weeksCount));
-    if (end > weeksCount) end = weeksCount;
+    let end = Math.max(start, Math.round(cum * monthsCount));
+    if (end > monthsCount) end = monthsCount;
     return { label, start, end };
   });
   for (let i = 1; i < rows.length; i++) {
-    if (rows[i].start <= rows[i - 1].end) rows[i].start = Math.min(weeksCount, rows[i - 1].end + 1);
+    if (rows[i].start <= rows[i - 1].end) rows[i].start = Math.min(monthsCount, rows[i - 1].end + 1);
     if (rows[i].end < rows[i].start) rows[i].end = rows[i].start;
   }
-  return { weeksCount, rows };
+  return { monthsCount, rows };
 }
 
 function escapeXml(s) {
@@ -40,14 +43,14 @@ function buildScheduleTableXml({
   paraPrIDRef = "1", charPrIDRef = "1", styleIDRef = "0",
   rowHeight = 420, tblId = "987654321",
 }) {
-  const { weeksCount, rows } = buildScheduleRows(categories, totalDays, weights);
-  const colCount = 1 + weeksCount;
+  const { monthsCount, rows } = buildScheduleRows(categories, totalDays, weights);
+  const colCount = 1 + monthsCount;
   const gridWidth = Math.max(100, usableWidth - labelWidth);
-  const weekWidth = Math.floor(gridWidth / weeksCount);
-  // 나머지는 마지막 주차 칸에 몰아서, 칸 폭 합계가 usableWidth와 정확히 일치하게 한다.
-  const lastWeekWidth = gridWidth - weekWidth * (weeksCount - 1);
+  const monthWidth = Math.floor(gridWidth / monthsCount);
+  // 나머지는 마지막 개월 칸에 몰아서, 칸 폭 합계가 usableWidth와 정확히 일치하게 한다.
+  const lastMonthWidth = gridWidth - monthWidth * (monthsCount - 1);
   const colWidths = [labelWidth].concat(
-    Array.from({ length: weeksCount }, (_, i) => (i === weeksCount - 1 ? lastWeekWidth : weekWidth))
+    Array.from({ length: monthsCount }, (_, i) => (i === monthsCount - 1 ? lastMonthWidth : monthWidth))
   );
   const totalWidth = colWidths.reduce((a, b) => a + b, 0);
   const totalHeight = rowHeight * (rows.length + 1);
@@ -66,18 +69,18 @@ function buildScheduleTableXml({
   }
 
   const trs = [];
-  let headerCells = cellXml({ colAddr: 0, rowAddr: 0, width: colWidths[0], borderFillIDRef: emptyBorderFillIDRef, text: "업무구분/주차" });
-  for (let w = 1; w <= weeksCount; w++) {
-    headerCells += cellXml({ colAddr: w, rowAddr: 0, width: colWidths[w], borderFillIDRef: emptyBorderFillIDRef, text: String(w) });
+  let headerCells = cellXml({ colAddr: 0, rowAddr: 0, width: colWidths[0], borderFillIDRef: emptyBorderFillIDRef, text: "업무구분/개월" });
+  for (let m = 1; m <= monthsCount; m++) {
+    headerCells += cellXml({ colAddr: m, rowAddr: 0, width: colWidths[m], borderFillIDRef: emptyBorderFillIDRef, text: String(m) });
   }
   trs.push(`<hp:tr>${headerCells}</hp:tr>`);
 
   rows.forEach((r, i) => {
     const rowAddr = i + 1;
     let cells = cellXml({ colAddr: 0, rowAddr, width: colWidths[0], borderFillIDRef: emptyBorderFillIDRef, text: r.label });
-    for (let w = 1; w <= weeksCount; w++) {
-      const filled = w >= r.start && w <= r.end;
-      cells += cellXml({ colAddr: w, rowAddr, width: colWidths[w], borderFillIDRef: filled ? filledBorderFillIDRef : emptyBorderFillIDRef, text: "" });
+    for (let m = 1; m <= monthsCount; m++) {
+      const filled = m >= r.start && m <= r.end;
+      cells += cellXml({ colAddr: m, rowAddr, width: colWidths[m], borderFillIDRef: filled ? filledBorderFillIDRef : emptyBorderFillIDRef, text: "" });
     }
     trs.push(`<hp:tr>${cells}</hp:tr>`);
   });
@@ -92,7 +95,7 @@ function buildScheduleTableXml({
 
   const xml = `<hp:p id="0" paraPrIDRef="2" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0"><hp:run charPrIDRef="1">${tbl}</hp:run></hp:p>`;
 
-  return { xml, weeksCount, rows };
+  return { xml, monthsCount, rows };
 }
 
 module.exports = { buildScheduleRows, buildScheduleTableXml };

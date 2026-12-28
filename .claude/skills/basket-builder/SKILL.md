@@ -128,10 +128,11 @@ variant가 있는 바구니는 `assets/<variant>/<category>/...`로 한 단계 �
 
 **hwpx 표 구현 (Ⅳ.예정공정표)**
 - 중구분 목록은 지어내지 않는다. 그 바구니의 `data/criteria/*.json`에 있는 `업무구분` 필드에서 실제로 쓰는 유니크 그룹명을 앞자리 번호 순서 그대로 가져온다.
-- 주차수 = `Math.ceil(과업기간일수 / 7)`(최소 1). 막대 구간(가중치 기반 배분)과 hwpx 표 XML 생성은 **공용 모듈 `lib/scheduleTableLibrary.js`(`buildScheduleRows`/`buildScheduleTableXml`)를 그대로 재사용**한다 — 바구니마다 새로 구현하지 않는다. 가중치는 품셈 공수 비율까지 반영할 필요는 없고 상식적 추정치("간략하게라도")로 충분하되, 합리적인 근거(예: 실제 작업 비중이 큰 항목에 가중치를 더 준다)를 주석으로 남긴다.
+- 개월수 = `Math.ceil(과업기간일수 / 30)`(최소 1, 2026-12-29부터 주간→월간으로 전환 — 과업기간이 길면 주간 단위로는 칸이 너무 많아져 표가 지나치게 빽빽해지는 문제가 있었다). 막대 구간(가중치 기반 배분)과 hwpx 표 XML 생성은 **공용 모듈 `lib/scheduleTableLibrary.js`(`buildScheduleRows`/`buildScheduleTableXml`)를 그대로 재사용**한다 — 바구니마다 새로 구현하지 않는다. 가중치는 품셈 공수 비율까지 반영할 필요는 없고 상식적 추정치("간략하게라도")로 충분하되, 합리적인 근거(예: 실제 작업 비중이 큰 항목에 가중치를 더 준다)를 주석으로 남긴다.
 - 표 전체 폭은 반드시 **그 템플릿 자신의** `<hp:pagePr>`(width - margin.left - margin.right, 단위는 HWPUNIT=1/7200인치)을 직접 읽어서 계산한다 — 다른 바구니의 수치를 재사용하지 않는다(페이지 여백이 템플릿마다 다를 수 있다).
 - 셀 음영(막대)은 `header.xml`의 `<hh:borderFill>`에 `<hc:fillBrush><hc:winBrush faceColor="#RRGGBB" .../></hc:fillBrush>`로 정의된 걸 `borderFillIDRef`로 가리켜서 만든다. 순서: (1) **그 템플릿의 `<hh:borderFills itemCnt="N">` 안에 실제로 뭐가 들어있는지 먼저 읽는다** — pipecleaning/environment/traffic처럼 borderFill이 4~5개뿐인 템플릿은 id=4가 "전체 테두리+faceColor=none"(빈 칸)인 경우가 많아 그대로 재사용해도 되지만, **borderFill이 수십~수백 개 정의된 템플릿(waterworks 등, 60개 이상 있었음)은 id=4/5가 전혀 다른 용도(예: "파란 밑줄만 있는 스타일")로 이미 쓰이고 있을 수 있다.** 반드시 id=4(또는 재사용하려는 id)의 실제 내용을 읽어서 "전체 테두리+faceColor=none" 패턴이 맞는지 확인한 뒤에만 재사용하고, 아니면 **빈칸용 1개 + 채워진칸용 1개, 총 2개를 새로 추가**한다(`itemCnt`를 그만큼 올리는 것 잊지 않기, 새 id는 `max(기존 id)+1`부터). (2) 표 셀 텍스트의 `paraPrIDRef`/`charPrIDRef`도 그 템플릿에 이미 있는 본문용 id를 재사용한다 — 새 서식을 만들지 않는다(과거 "메모 기능" 작업에서 새 서식 추가가 사고로 이어진 전례가 있다).
-- 표 헤더의 왼쪽 모서리 칸 라벨은 "업무구분/주차"로 통일한다("(중구분)" 같은 부연설명은 붙이지 않는다).
+- 표 헤더의 왼쪽 모서리 칸 라벨은 "업무구분/개월"로 통일한다("(중구분)" 같은 부연설명은 붙이지 않는다).
+- **사이드바 미리보기(`summarizeScheduleTable`)는 "채움색" borderFillIDRef 번호를 하드코딩해서 찾지 않는다** — 헤더 행(첫 행)의 borderFillIDRef를 "빈칸 id"로 읽어두고, 그 값과 다른 칸만 "채워진 칸"으로 판정한다. 바구니마다 빈칸/채움 id 번호가 다를 수 있고(특히 사용자가 한글로 템플릿을 수동 편집해 borderFill id가 바뀐 경우, 아래 "검증" 항목 참고), 번호를 고정값으로 가정하면 그 바구니만 미리보기가 조용히 빈 줄로 나온다(2026-12-29 실제 발생).
 
 **앵커(anchor) 충돌 — 작성 후 반드시 점검**
 - `insertClausesAfterAnchor`류 함수는 **완전히 똑같은 XML 문자열의 첫 번째 occurrence**를 찾아 그 뒤에 끼워넣는다. 목차에 섹션 제목(예: "Ⅳ. 예정공정표")을 본문과 똑같은 `paraPrIDRef`/`charPrIDRef`/`id`로 그대로 옮겨적으면, 본문의 진짜 앵커보다 목차 쪽 문자열이 먼저 매치돼 표가 목차에 잘못 꽂힌다 — 목차용 항목은 본문과 다른 `paraPrIDRef`(압축형 id)나 다른 `id` 속성을 써서 문자열 자체를 다르게 만든다.
