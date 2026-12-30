@@ -3979,19 +3979,17 @@ async function buildRoadDirective({ variant, 용역명, 발주기관명, 과업�
 
   let scheduleTableXml = "";
   if (Number.isFinite(과업기간일수) && 과업기간일수 > 0) {
-    // 5개 variant 전부 pipecleaning 셸(borderFill 빈칸=4/채움색=5)을 공유하므로 기본은 분기 없음.
-    // 2026-12-29: detail만 사용자가 한글로 수정·저장하며 id=4/5가 본문 미사용으로 간주돼
-    // 지워져서, gold 정의를 새 id=5(빈칸)/6(채움)으로 header.xml에 복원하고 그 variant만
-    // 따로 분기했다(다른 4개 variant는 아직 안 고쳤으니 그대로 4/5 유지).
-    const isDetailVariant = variant === "detail";
+    // 2026-12-29~30: 사용자가 한글로 5개 variant를 전부 수동편집하면서 본문 미사용으로
+    // 간주된 borderFill id=4/5가 순차적으로 깨져, gold 정의를 새 id=5(빈칸)/6(채움)으로
+    // header.xml에 복원했다. 이제 5개 variant 전부 동일하게 5/6을 쓰므로 분기가 필요 없다.
     ({ xml: scheduleTableXml } = scheduleTableLib.buildScheduleTableXml({
       categories: ROAD_SCHEDULE_CATEGORIES,
       totalDays: 과업기간일수,
       weights: ROAD_SCHEDULE_WEIGHTS,
       usableWidth: ROAD_USABLE_WIDTH,
-      emptyBorderFillIDRef: isDetailVariant ? "5" : "4",
-      filledBorderFillIDRef: isDetailVariant ? "6" : "5",
-      tblBorderFillIDRef: isDetailVariant ? "5" : "4",
+      emptyBorderFillIDRef: "5",
+      filledBorderFillIDRef: "6",
+      tblBorderFillIDRef: "5",
     }));
   }
 
@@ -4817,14 +4815,17 @@ async function buildRailwayDirective({ variant, 용역명, 발주기관명, 과�
 
   let scheduleTableXml = "";
   if (Number.isFinite(과업기간일수) && 과업기간일수 > 0) {
+    // 2026-12-30: 사용자가 한글로 5개 variant를 전부 수동편집하면서 본문 미사용으로
+    // 간주된 borderFill id=4/5가 깨져, gold 정의를 새 id=5(빈칸)/6(채움)으로
+    // header.xml에 복원했다(road와 동일 패턴).
     ({ xml: scheduleTableXml } = scheduleTableLib.buildScheduleTableXml({
       categories: RAILWAY_SCHEDULE_CATEGORIES,
       totalDays: 과업기간일수,
       weights: RAILWAY_SCHEDULE_WEIGHTS,
       usableWidth: RAILWAY_USABLE_WIDTH,
-      emptyBorderFillIDRef: "4",
-      filledBorderFillIDRef: "5",
-      tblBorderFillIDRef: "4",
+      emptyBorderFillIDRef: "5",
+      filledBorderFillIDRef: "6",
+      tblBorderFillIDRef: "5",
     }));
   }
 
@@ -5237,14 +5238,17 @@ async function buildRailwayTrackDirective({ variant, 용역명, 발주기관명,
 
   let scheduleTableXml = "";
   if (Number.isFinite(과업기간일수) && 과업기간일수 > 0) {
+    // 2026-12-30: 사용자가 한글로 3개 variant를 전부 수동편집하면서 본문 미사용으로
+    // 간주된 borderFill id=4/5가 깨져, gold 정의를 새 id=5(빈칸)/6(채움)으로
+    // header.xml에 복원했다(road·railway와 동일 패턴).
     ({ xml: scheduleTableXml } = scheduleTableLib.buildScheduleTableXml({
       categories: RAILWAY_TRACK_SCHEDULE_CATEGORIES,
       totalDays: 과업기간일수,
       weights: RAILWAY_TRACK_SCHEDULE_WEIGHTS,
       usableWidth: RAILWAY_TRACK_USABLE_WIDTH,
-      emptyBorderFillIDRef: "4",
-      filledBorderFillIDRef: "5",
-      tblBorderFillIDRef: "4",
+      emptyBorderFillIDRef: "5",
+      filledBorderFillIDRef: "6",
+      tblBorderFillIDRef: "5",
     }));
   }
 
