@@ -42,8 +42,13 @@ function buildScheduleTableXml({
   emptyBorderFillIDRef, filledBorderFillIDRef, tblBorderFillIDRef,
   paraPrIDRef = "1", charPrIDRef = "1", styleIDRef = "0",
   rowHeight = 420, tblId = "987654321",
+  // rows/monthsCount를 미리 계산해서 넘기면 그걸 그대로 쓴다(buildMultiScheduleTableXml 전용 —
+  // 여러 품목의 행을 이어붙인 뒤 한 번에 그리기 위함). 안 넘기면 기존처럼 categories/weights로 계산.
+  rows: precomputedRows, monthsCount: precomputedMonthsCount,
 }) {
-  const { monthsCount, rows } = buildScheduleRows(categories, totalDays, weights);
+  const { monthsCount, rows } = precomputedRows
+    ? { monthsCount: precomputedMonthsCount, rows: precomputedRows }
+    : buildScheduleRows(categories, totalDays, weights);
   const colCount = 1 + monthsCount;
   const gridWidth = Math.max(100, usableWidth - labelWidth);
   const monthWidth = Math.floor(gridWidth / monthsCount);
@@ -98,4 +103,30 @@ function buildScheduleTableXml({
   return { xml, monthsCount, rows };
 }
 
-module.exports = { buildScheduleRows, buildScheduleTableXml };
+// 복합 용역(품목 2~3개 묶음, 2026-12-30)의 예정공정표 — 품목마다 자기 중구분(업무구분) 행을
+// 전체 개월 축(공유) 위에 그대로 쌓는다. 품목별 세부 중구분·가중치를 전부 들고 있으면 이상적이지만,
+// 바구니마다 변수명·구조가 제각각이라(단일 상수/variant별 객체/variant별 함수 등) 그걸 범용으로
+// 다시 끌어오면 바구니 쪽 상수가 바뀔 때마다 여기도 손대야 하는 "따로 노는 사본"이 생긴다 — 그래서
+// 품목별 세부 중구분 대신, 전 바구니가 공유하는 가장 흔한 4단계(조사/계획/설계/성과품 작성) 분해를
+// 모든 품목에 똑같이 적용한다. 세부 중구분 개수가 다른 바구니(상수도관망세척 등)의 정밀도는
+// 떨어지지만, "품목별 진도율을 한눈에 비교"라는 목적엔 충분하다고 판단.
+function buildMultiScheduleTableXml({
+  groups, totalDays,
+  usableWidth, labelWidth = 9000,
+  emptyBorderFillIDRef, filledBorderFillIDRef, tblBorderFillIDRef,
+  tblId = "987654322",
+}) {
+  const monthsCount = Math.max(1, Math.ceil(Number(totalDays) / 30));
+  const CIRCLED = ["①", "②", "③"];
+  const rows = groups.flatMap((g, gi) => {
+    const { rows: groupRows } = buildScheduleRows(g.categories, totalDays, g.weights);
+    const prefix = CIRCLED[gi] || `${gi + 1}.`;
+    return groupRows.map((r) => ({ ...r, label: `${prefix}${r.label}` }));
+  });
+  return buildScheduleTableXml({
+    usableWidth, labelWidth, emptyBorderFillIDRef, filledBorderFillIDRef, tblBorderFillIDRef, tblId,
+    rows, monthsCount,
+  });
+}
+
+module.exports = { buildScheduleRows, buildScheduleTableXml, buildMultiScheduleTableXml };
