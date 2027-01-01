@@ -5713,9 +5713,13 @@ async function buildPortDirective({ variant, 용역명, 발주기관명, 과업�
       totalDays: 과업기간일수,
       weights: PORT_SCHEDULE_WEIGHTS,
       usableWidth: PORT_USABLE_WIDTH,
-      emptyBorderFillIDRef: "4",
-      filledBorderFillIDRef: "5",
-      tblBorderFillIDRef: "4",
+      // 2027-01-01 사용자가 라이브러리 5개 템플릿(한글 수동편집)을 넘기며 한글 저장 시 borderFill
+      // id=5(채움색)가 통째로 사라지고 id=4(빈칸)까지 다른 서식으로 바뀌는 동일 버그 재발 — 기존
+      // id=4/5 정의를 5/6으로 새로 추가해 복구했다(기존 id=4는 건드리지 않음, 변경된 내용을 그대로
+      // 다른 용도로 쓰고 있을 수 있어서).
+      emptyBorderFillIDRef: "5",
+      filledBorderFillIDRef: "6",
+      tblBorderFillIDRef: "5",
     }));
   }
 
@@ -6130,9 +6134,13 @@ async function buildRiverDirective({ variant, 용역명, 발주기관명, 과업
       totalDays: 과업기간일수,
       weights: RIVER_SCHEDULE_WEIGHTS,
       usableWidth: RIVER_USABLE_WIDTH,
-      emptyBorderFillIDRef: "4",
-      filledBorderFillIDRef: "5",
-      tblBorderFillIDRef: "4",
+      // 2027-01-01 사용자가 라이브러리 2개 템플릿(한글 수동편집)을 넘기며 한글 저장 시 borderFill
+      // id=5(채움색)가 통째로 사라지고 id=4(빈칸)까지 다른 서식으로 바뀌는 동일 버그 재발 — 기존
+      // id=4/5 정의를 5/6으로 새로 추가해 복구했다(기존 id=4는 건드리지 않음, 변경된 내용을 그대로
+      // 다른 용도로 쓰고 있을 수 있어서).
+      emptyBorderFillIDRef: "5",
+      filledBorderFillIDRef: "6",
+      tblBorderFillIDRef: "5",
     }));
   }
 
@@ -9592,13 +9600,110 @@ function buildCombinedOverviewXml(anchorParagraph, items) {
   const paraPrIDRef = (anchorParagraph.xml.match(/paraPrIDRef="(\d+)"/) || [, "0"])[1];
   const styleIDRef = (anchorParagraph.xml.match(/styleIDRef="(\d+)"/) || [, "0"])[1];
   const charPrIDRef = (anchorParagraph.xml.match(/charPrIDRef="(\d+)"/) || [, "0"])[1];
-  const heading = hwpxBodyParagraph({ paraPrIDRef, styleIDRef, charPrIDRef, text: "2-1. 결합 과업별 개요" });
+  const heading = hwpxBodyParagraph({ paraPrIDRef, styleIDRef, charPrIDRef, text: "2-1. 과업별 개요" });
   const body = items.map((it, i) => {
     const scale = (it.사업조건 || []).map((c) => `${c.항목}: ${c.값}`).join(", ");
     const prefix = CIRCLED[i] || `${i + 1}.`;
     return hwpxBodyParagraph({ paraPrIDRef, styleIDRef, charPrIDRef, text: `   ${prefix} ${it.label} — ${scale}` });
   }).join("");
   return heading + body;
+}
+
+// 품목 자신의 템플릿에서 Ⅰ.과업개요의 "3.과업목적" 원문을 통째로 뽑아온다 — 품목마다 근거 법령·
+// 조항·목적 서술이 전부 다르다. "4.과업내용"이 시작되기 직전까지를 구간으로 잡는다(환경 템플릿은
+// 헤딩과 본문이 별도 문단이지만, 바구니에 따라 "3. 과업목적 : ~"처럼 한 줄에 붙어있을 수도 있어
+// 헤딩 줄 자체의 꼬리 텍스트도 같이 긁어온다). 못 찾으면 null(호출부가 품목 설명으로 대체).
+async function extractItemPurposeText(templatePath) {
+  let zip;
+  try {
+    zip = await JSZip.loadAsync(fs.readFileSync(templatePath));
+  } catch {
+    return null;
+  }
+  const sectionNames = Object.keys(zip.files).filter((n) => /^Contents\/section\d+\.xml$/i.test(n));
+  let allXml = "";
+  for (const name of sectionNames) allXml += await zip.file(name).async("string");
+  const paragraphs = extractEditableParagraphs(allXml, { minLength: 0 });
+  const start = findLastParagraphMatching(paragraphs, /^\s*3\.\s*과업목적/);
+  const end = findLastParagraphMatching(paragraphs, /^\s*4\.\s*과업내용/);
+  if (!start || !end || end.index <= start.index) return null;
+  const body = paragraphs
+    .filter((p) => p.index >= start.index && p.index < end.index)
+    .map((p) => p.text.replace(/^\s*3\.\s*과업목적\s*[:：]?\s*/, "").trim())
+    .filter(Boolean);
+  return body.length ? body.join(" ") : null;
+}
+
+// 품목별 과업목적 원문을 모아 "본 과업은 「OO법」 제OO조 및 「OO법」 제OO조에 따라 ~"형태로, 근거
+// 법령은 전부 보존하면서 목적 서술은 5줄 이내로 압축해 병합한다(사용자 지시, 2027-01-01). 실패하면
+// null을 돌려줘서 호출부가 품목별 나열로 대체하게 한다(mergeCombinedGuidelines와 같은 안전장치).
+async function mergeCombinedPurpose(items, purposeTextsByItem) {
+  const sections = items.map((it, i) => `【${it.label}】\n${purposeTextsByItem[i] || it.설명 || ""}`).join("\n\n");
+
+  try {
+    const OpenAI = require("openai");
+    const openai = new OpenAI({ apiKey: ONEPORT_API_KEY.value(), baseURL: ONEPORT_BASE_URL });
+    const completion = await openai.chat.completions.create({
+      model: "claude-haiku-5-5",
+      response_format: { type: "json_object" },
+      messages: [
+        {
+          role: "system",
+          content:
+            "너는 여러 용역을 하나로 묶은 과업지시서의 '과업목적'을 작성하는 공무원 보조 도구다. " +
+            "아래는 결합된 품목 각각의 과업목적 원문이다. 규칙: (1) 각 품목 원문에 나오는 근거 법령과 " +
+            "조항(예: 「OO법」 제OO조)은 절대 빠뜨리지 말고 전부 모아 '본 과업은 「OO법」 제OO조 및 " +
+            "「OO법」 제OO조에 따라'처럼 문장 서두에 적을 것. (2) 그 뒤에 각 품목의 목적을 자연스럽게 " +
+            "섞어 서술할 것. (3) 전체 5줄(문장)을 넘기지 말 것. (4) 원문에 없는 내용을 지어내지 말 것. " +
+            "(5) 번호·불릿 기호는 붙이지 말 것(문서에 넣을 때 따로 붙인다). " +
+            '응답은 반드시 {"lines": ["문장1", "문장2", ...]} 형태의 JSON으로만 답하라(최대 5개).',
+        },
+        { role: "user", content: sections },
+      ],
+    });
+    const parsed = JSON.parse(completion.choices[0].message.content);
+    const merged = Array.isArray(parsed.lines)
+      ? parsed.lines.map((v) => String(v).trim()).filter(Boolean).slice(0, 5)
+      : [];
+    return merged.length ? merged : null;
+  } catch {
+    return null;
+  }
+}
+
+function buildCombinedPurposeBodyXml(lines) {
+  return lines
+    .map((t) => hwpxBodyParagraph({ paraPrIDRef: "9", styleIDRef: "8", charPrIDRef: "35", text: `  ${t}` }))
+    .join("");
+}
+
+// Ⅰ.과업개요의 "3.과업목적" 헤딩 바로 다음 문단(들)을 병합된 목적 문장으로 바꿔치운다. 헤딩
+// 자체는 그대로 두고(이미 중립 문구) 그 아래 본문만 교체한다. 앵커를 못 찾으면 원본 유지.
+function replaceCombinedPurposeSection(xml, bodyXml) {
+  const paragraphs = extractEditableParagraphs(xml, { minLength: 0 });
+  const start = findLastParagraphMatching(paragraphs, /^\s*3\.\s*과업목적/);
+  const end = findLastParagraphMatching(paragraphs, /^\s*4\.\s*과업내용/);
+  if (!start || !end || end.index <= start.index || end.start <= start.end) return xml;
+  return xml.slice(0, start.end) + bodyXml + xml.slice(end.start);
+}
+
+// Ⅰ.과업개요의 "4. 과업내용 : OOO 1식"처럼 헤딩과 내용이 한 줄에 붙어있는 문단을 헤딩만 남기고
+// (꼬리의 ": OOO 1식" 삭제) 그 뒤에 품목별 개조식 한 줄 요약을 붙인다. 품목의 기존 "설명" 필드를
+// 그대로 재사용하므로 AI 호출이 없고 실패할 일도 없다(사용자 지시, 2027-01-01). 앵커를 못 찾으면
+// 원본 유지.
+function replaceCombinedContentSection(xml, items) {
+  const paragraphs = extractEditableParagraphs(xml, { minLength: 0 });
+  const start = findLastParagraphMatching(paragraphs, /^\s*4\.\s*과업내용/);
+  if (!start) return xml;
+  const paraPrIDRef = (start.xml.match(/paraPrIDRef="(\d+)"/) || [, "0"])[1];
+  const styleIDRef = (start.xml.match(/styleIDRef="(\d+)"/) || [, "0"])[1];
+  const charPrIDRef = (start.xml.match(/charPrIDRef="(\d+)"/) || [, "0"])[1];
+  const numPrefix = (start.text.match(/^\s*(\d+\.\s*과업내용)/) || ["", "4. 과업내용"])[1].trim();
+  const headingXml = hwpxBodyParagraph({ paraPrIDRef, styleIDRef, charPrIDRef, text: numPrefix });
+  const bodyXml = items
+    .map((it) => hwpxBodyParagraph({ paraPrIDRef, styleIDRef, charPrIDRef, text: `   - ${it.label}: ${it.설명 || ""}` }))
+    .join("");
+  return xml.slice(0, start.start) + headingXml + bodyXml + xml.slice(start.end);
 }
 
 // 품목 자신의 템플릿에서 "N. 과업시 일반사항"부터 Ⅱ절이 끝나는 지점(Ⅲ 시작 직전)까지 전부
@@ -14341,11 +14446,20 @@ async function buildCombinedExcel({ 용역명, 발주기관명, 과업대상지,
 }
 
 // 과업지시서는 품목별 템플릿을 억지로 합치지 않는다(문단서식 id가 템플릿마다 달라 XML
-// 수준에서 섞으면 쉽게 깨진다) — 대신 환경영향평가 템플릿을 공통 틀로 재사용하고,
-// "4-1. 세부 과업추진내용"에 선택된 품목을 가나다순으로 나열해 설명만 붙인다(사용자 확정,
-// 2026-12-10). 세부 과업범위는 엑셀(산출내역서) 쪽 5-N/6-N 탭에서 이미 확인 가능하다.
+// 수준에서 섞으면 쉽게 깨진다) — 대신 공통 틀 템플릿 하나를 재사용한다. 세부 과업범위는
+// 엑셀(산출내역서) 쪽 5-N/6-N 탭에서 이미 확인 가능하다.
+// 2027-01-01 품목 요약 목록("4-1.세부 과업추진내용")을 Ⅱ절 "과업범위" 뒤에 꽂던 기존 기능을
+// 삭제 — 원래 "과업범위"와는 무관하게 고정 앵커가 깨질 때마다 편의상 옮겨붙던 자리였을 뿐이고
+// (2026-12-10 도입 당시엔 "Ⅱ절 과업기간 문단 뒤"였다가 2026-12-28 서식통일 때 "과업범위" 뒤로
+// 이동), Ⅰ절 "4.과업내용" 자동채움 기능이 생기면서 완전히 같은 정보가 중복으로 나오게 돼 불필요해짐
+// (사용자 지시). 환경영향평가 템플릿을 임시 공통 틀로 재사용하던 것을, 사용자가 한글로 새로 만든
+// 전용 범용 템플릿(combined/templates/directive.hwpx)으로 교체 — Ⅰ절 과업목적·과업내용·Ⅱ절
+// 일반사항이 처음부터 분야명 없는 중립 문구로 작성돼 있다. 페이지 여백이 달라 usable width도
+// 별도 상수(COMBINED_USABLE_WIDTH)로 분리했고, 한글 저장 과정에서 borderFill id=5(채움색)가
+// 사라지고 id=4(빈칸)도 다른 서식으로 바뀌는 동일 버그가 또 발생해 id=5/6으로 새로 복구했다.
+const COMBINED_USABLE_WIDTH = 43200;
 async function buildCombinedDirective({ 용역명, 발주기관명, 과업대상지, 과업기간표시, 과업기간일수, items }) {
-  const templatePath = path.join(__dirname, "serviceBlueprint", "environment", "templates", "directive.hwpx");
+  const templatePath = path.join(__dirname, "serviceBlueprint", "combined", "templates", "directive.hwpx");
   const zip = await JSZip.loadAsync(fs.readFileSync(templatePath));
   const sectionNames = Object.keys(zip.files).filter((n) => /^Contents\/section\d+\.xml$/i.test(n));
 
@@ -14359,23 +14473,26 @@ async function buildCombinedDirective({ 용역명, 발주기관명, 과업대상
     "과업기간": 과업기간표시,
   };
 
-  // "4-1. 세부 과업추진내용" 요약 리스트는 기존처럼 가나다순 유지(간단 목록이라 순서 영향 적음).
-  // 제목에 "결합/복합" 티를 내지 않고 그냥 과업지시서의 한 항목처럼 보이게 한다(사용자 지시, 2026-12-31).
-  const sortedItems = [...items].sort((a, b) => a.label.localeCompare(b.label, "ko"));
-  const heading = hwpxBodyParagraph({ paraPrIDRef: "9", styleIDRef: "8", charPrIDRef: "34", text: "4-1. 세부 과업추진내용" });
-  const body = sortedItems
-    .map((it) => hwpxBodyParagraph({ paraPrIDRef: "9", styleIDRef: "8", charPrIDRef: "35", text: `   - ${it.label}: ${it.설명}` }))
-    .join("");
-  const itemListXml = heading + body;
-
   // Ⅲ절(세부과업지시서)·Ⅳ절(예정공정표)은 "사용자가 고른 1/2/3번" 순서를 그대로 번호로 써야
-  // 하므로 items(선택 순서) 그대로 쓴다 — sortedItems(가나다순)와는 다른 순서다.
+  // 하므로 items(선택 순서) 그대로 쓴다.
   const detailExtractions = await Promise.all(
     items.map((it) => extractItemDetailSection(
       resolveItemDirectiveTemplatePath(it.referenceImages.basketFolder, it.referenceImages.variant)
     ))
   );
   const detailSectionXml = buildCombinedDetailSectionXml(items, detailExtractions);
+
+  // Ⅰ절 "3.과업목적"도 같은 순서로 품목 원본을 뽑아 AI로 5줄 이내 병합(근거 법령·조항은 전부
+  // 보존) — 실패하면 null이 와서 품목별로 그대로 나열하는 결정론적 대체본을 쓴다(사용자 지시,
+  // 2027-01-01).
+  const purposeExtractions = await Promise.all(
+    items.map((it) => extractItemPurposeText(
+      resolveItemDirectiveTemplatePath(it.referenceImages.basketFolder, it.referenceImages.variant)
+    ))
+  );
+  const mergedPurpose = await mergeCombinedPurpose(items, purposeExtractions);
+  const purposeLines = mergedPurpose || items.map((it, i) => `【${it.label}】 ${purposeExtractions[i] || it.설명 || ""}`);
+  const purposeBodyXml = buildCombinedPurposeBodyXml(purposeLines);
 
   // "N. 과업시 일반사항"부터 Ⅱ절 끝까지(일반지침·세부지침·보험가입·안전관리·환경관리·민원관리·
   // 하도급관리·품질관리·저작권및보안)도 같은 순서로 품목 원본을 뽑아 AI로 한 번에 병합 — 실패하면
@@ -14398,13 +14515,12 @@ async function buildCombinedDirective({ 용역명, 발주기관명, 과업대상
     ({ xml: scheduleTableXml } = scheduleTableLib.buildMultiScheduleTableXml({
       groups: items.map((it) => ({ label: it.label, categories: COMBINED_SCHEDULE_CATEGORIES, weights: COMBINED_SCHEDULE_WEIGHTS })),
       totalDays: 과업기간일수,
-      usableWidth: ENVIRONMENT_USABLE_WIDTH, // 환경영향평가 템플릿을 공통 틀로 재사용하므로 그 값 그대로
-      // environment 템플릿은 아직 사용자가 한글로 손대지 않아 pipecleaning 기본 체계(4=빈칸/
-      // 5=채움색) 그대로다(위 buildEnvironmentDirective와 동일 — 5/6으로 바뀐 건 road 등
-      // 수동편집을 거친 바구니들뿐, environment는 해당 없음).
-      emptyBorderFillIDRef: "4",
-      filledBorderFillIDRef: "5",
-      tblBorderFillIDRef: "4",
+      usableWidth: COMBINED_USABLE_WIDTH,
+      // combined 전용 템플릿 한글 수동편집으로 id=5(채움색)가 사라지고 id=4(빈칸)도 다른 서식으로
+      // 바뀌어, 기존 id=4/5 정의를 5/6으로 새로 추가해 복구했다(기존 id=4는 건드리지 않음).
+      emptyBorderFillIDRef: "5",
+      filledBorderFillIDRef: "6",
+      tblBorderFillIDRef: "5",
     }));
   }
 
@@ -14412,9 +14528,8 @@ async function buildCombinedDirective({ 용역명, 발주기관명, 과업대상
     let xml = await zip.file(name).async("string");
     const overviewAnchor = findParagraphContaining(xml, "{{면적}}");
     xml = insertAfterParagraphContaining(xml, "{{면적}}", buildCombinedOverviewXml(overviewAnchor, items));
-    // "2. 과업범위"는 목차에도 같은 문구가 나오므로(last:true 없으면 목차 쪽에 잘못 꽂힘 — 기존
-    // 버그, 이번에 같이 수정) 본문 쪽(마지막 occurrence)에 꽂는다.
-    xml = insertAfterParagraphText(xml, "2. 과업범위", itemListXml, { last: true });
+    xml = replaceCombinedPurposeSection(xml, purposeBodyXml);
+    xml = replaceCombinedContentSection(xml, items);
     xml = replaceCombinedGuidelineSection(xml, guidelineBodyXml);
     xml = replaceCombinedDetailSection(xml, detailSectionXml);
     xml = insertAfterParagraphText(xml, "Ⅳ. 예정공정표", scheduleTableXml, { last: true });
@@ -14433,6 +14548,20 @@ exports.__tempTest_resolveItemDirectiveTemplatePath = resolveItemDirectiveTempla
 exports.__tempTest_mergeCombinedGuidelines = mergeCombinedGuidelines;
 exports.__tempTest_buildCombinedGuidelineBodyXml = buildCombinedGuidelineBodyXml;
 exports.__tempTest_replaceCombinedGuidelineSection = replaceCombinedGuidelineSection;
+exports.__tempTest_extractItemPurposeText = extractItemPurposeText;
+exports.__tempTest_mergeCombinedPurpose = mergeCombinedPurpose;
+exports.__tempTest_buildCombinedPurposeBodyXml = buildCombinedPurposeBodyXml;
+exports.__tempTest_replaceCombinedPurposeSection = replaceCombinedPurposeSection;
+exports.__tempTest_replaceCombinedContentSection = replaceCombinedContentSection;
+exports.__tempTest_buildCombinedOverviewXml = buildCombinedOverviewXml;
+exports.__tempTest_extractItemDetailSection = extractItemDetailSection;
+exports.__tempTest_buildCombinedDetailSectionXml = buildCombinedDetailSectionXml;
+exports.__tempTest_replaceCombinedDetailSection = replaceCombinedDetailSection;
+exports.__tempTest_findParagraphContaining = findParagraphContaining;
+exports.__tempTest_insertAfterParagraphContaining = insertAfterParagraphContaining;
+exports.__tempTest_insertAfterParagraphText = insertAfterParagraphText;
+exports.__tempTest_COMBINED_SCHEDULE_CATEGORIES = COMBINED_SCHEDULE_CATEGORIES;
+exports.__tempTest_COMBINED_SCHEDULE_WEIGHTS = COMBINED_SCHEDULE_WEIGHTS;
 
 exports.calculateCombinedFee = onCall({ memory: "256MiB", timeoutSeconds: 30 }, async (request) => {
   const uid = request.auth && request.auth.uid;

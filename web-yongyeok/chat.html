@@ -5007,6 +5007,10 @@
             return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
         }
 
+        // 과업지시서/내역서 생성처럼 수 초~수십 초 걸리는 작업 중 화면이 멈춘 것처럼 보이지
+        // 않도록 붙이는 통통 튀는 점 3개(순수 CSS 애니메이션, 진행률이 아니라 "작동 중" 표시).
+        const THINKING_DOTS_HTML = '<span class="thinking-dots"><span></span><span></span><span></span></span>';
+
         function appendBubble(role, html) {
             const div = document.createElement('div');
             div.className = 'bubble ' + role;
@@ -5710,7 +5714,9 @@
         }
 
         async function runCombinedGenerate() {
-            appendBubble('system', '과업지시서와 산출내역서를 만들고 있어요. 잠시만 기다려주세요...');
+            // 품목이 여러 개라 AI 병합(Ⅱ절 일반사항)까지 거치면 십여 초가 걸릴 수 있어(2026-12-31),
+            // 점 애니메이션으로 "작동 중"임을 보여주고 끝나면 이 말풍선은 지운다.
+            const thinking = appendBubble('system', '과업지시서와 산출내역서를 만들고 있어요. 잠시만 기다려주세요' + THINKING_DOTS_HTML);
             try {
                 const { data } = await generateCombinedDocuments({
                     용역명: commonAnswers.용역명,
@@ -5719,6 +5725,7 @@
                     과업기간일수: commonAnswers.과업기간일수,
                     selections: buildCombinedSelections(),
                 });
+                thinking.remove();
                 const bubble = appendBubble('system', '다 됐습니다! 아래에서 내려받으세요.');
                 const combinedSuffix = combinedSelections.map((s) => SERVICES[s.key].fileSuffix).join('+');
 
@@ -5731,6 +5738,7 @@
                 bubble.appendChild(links);
                 scrollToBottom();
             } catch (e) {
+                thinking.remove();
                 appendBubble('system', '생성 중 문제가 생겼어요: ' + escapeHtml(e.message || String(e)));
             }
         }
@@ -5948,13 +5956,14 @@
         }
 
         async function runGenerate() {
-            appendBubble('system', '과업지시서와 산출내역서를 만들고 있어요. 잠시만 기다려주세요...');
+            const thinking = appendBubble('system', '과업지시서와 산출내역서를 만들고 있어요. 잠시만 기다려주세요' + THINKING_DOTS_HTML);
             try {
                 const svc = SERVICES[currentService];
                 const genInput = Object.assign({}, svc.buildGenInput(answers), { rates: currentRates, 조정항목: itemAdjustments });
                 if (extraRequirementItems.length) genInput.추가요구사항 = extraRequirementItems;
                 if (paragraphEdits.length) genInput.문단수정 = paragraphEdits;
                 const { data } = await svc.genFn(genInput);
+                thinking.remove();
                 // 조정한 품목이 있으면 엑셀의 "4.일위대가"/"5.투입인원수 산정" 탭에 노란색으로
                 // 표시해뒀다고 안내한다 — 어디가 품셈 표준값과 다른지 사용자가 바로 확인할 수
                 // 있게(2026-12-16).
@@ -5972,6 +5981,7 @@
                 bubble.appendChild(links);
                 scrollToBottom();
             } catch (e) {
+                thinking.remove();
                 appendBubble('system', '생성 중 문제가 생겼어요: ' + escapeHtml(e.message || String(e)));
             }
         }
