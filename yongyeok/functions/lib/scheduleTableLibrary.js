@@ -118,10 +118,17 @@ function buildMultiScheduleTableXml({
 }) {
   const monthsCount = Math.max(1, Math.ceil(Number(totalDays) / 30));
   const CIRCLED = ["①", "②", "③"];
+  // 품목마다 실제 label(용역명)을 그 블록의 첫 줄에만 적어준다(2027-01-02) — 예전엔 label을
+  // 받아놓고도 전혀 안 써서, 모든 품목이 "1.조사/2.계획/3.설계/4.성과품작성" 같은 문구만 찍혀
+  // 어느 블록이 어느 품목인지 구분이 안 됐다(①/②처럼 작은 기호 하나뿐이라 같은 내용이 중복
+  // 들어간 것처럼 보임). 둘째 줄부터는 기존처럼 중구분만 적어 중복 표기를 피한다.
   const rows = groups.flatMap((g, gi) => {
     const { rows: groupRows } = buildScheduleRows(g.categories, totalDays, g.weights);
     const prefix = CIRCLED[gi] || `${gi + 1}.`;
-    return groupRows.map((r) => ({ ...r, label: `${prefix}${r.label}` }));
+    return groupRows.map((r, ri) => ({
+      ...r,
+      label: ri === 0 ? `${prefix} ${g.label} - ${r.label}` : r.label,
+    }));
   });
   return buildScheduleTableXml({
     usableWidth, labelWidth, emptyBorderFillIDRef, filledBorderFillIDRef, tblBorderFillIDRef, tblId,

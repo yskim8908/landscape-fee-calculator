@@ -83,6 +83,7 @@ variant가 있는 바구니는 `assets/<variant>/<category>/...`로 한 단계 �
   타입 변환(숫자/불리언 강제)이 꼭 필요하면 `{ ...data, 환산계수: Number(data.환산계수) || 0 }`처럼 전체를 펼친 뒤 필요한 필드만 덮어쓴다. 화이트리스트 금지 — 나중에 필드가 추가될 때 조용히 빠뜨리는 사고(§42의 `정의` 필드 누락 사고)를 구조적으로 막기 위함이다.
 - `GRADES`/`WAGE_FIELD`는 파일 상단에 선언하고, 잠정 지정인 경우 그렇다고 주석을 남긴다.
 - 환산계수·보정계수 공식은 2단계에서 다룬 "확인 필요" 지점을 그대로 반영해 최선 추정치로 작성한다(막지 않고 진행, 최종 확정은 7단계 사람 게이트에서).
+- `computeCriteriaResult()`류 함수가 돌려주는 각 행에는 둘을 곱해 합친 `적용배율` 하나만이 아니라 **`환산계수`·`보정계수`를 별도 필드로도 그대로** 담아 반환한다(예: `{ 업무구분, 단위, grades, 적용배율, 환산계수: a1, 보정계수 }` — environment/calc.js 참고). "5.투입인원수 산정" 탭에서 칸을 나눠 보여주는 데 쓰이고(`excelLib.buildLaborRows(...,{splitFactors:true})`), 복합용역(`buildCombinedExcel`)도 이 필드가 있어야 같은 분리 표기를 쓸 수 있다(2027-01-02 — 기존 바구니 28/29개가 이 필드를 계산해놓고도 단일품목 쪽만 쓰고 복합용역 어댑터에서 빠뜨려서 뒤늦게 발견됨).
 
 ## 5단계 — 앱 연동 5곳 일괄 작성 (자동)
 
@@ -95,6 +96,10 @@ variant가 있는 바구니는 `assets/<variant>/<category>/...`로 한 단계 �
 | `index.js` | `preview<X>Directive` |
 | `index.js` | `DIRECTIVE_TEMPLATE_RESOLVERS`에 `<바구니키>: { folder: "<실제폴더명>" }` 등록 — 폴더명이 바구니 키와 다르면(예: `post_eia`→`postEnvironmentalMonitoring`) 정확히 매핑 |
 | `web-yongyeok/chat.html` | `<X>_QUESTIONS` 배열 + `SERVICES.<키>`(label/설명/calcFn/genFn/previewFn/buildCalcInput/buildGenInput/fileSuffix) + (복합생성 지원 시) `prepare<X>Item` 매핑 + `referenceImages: { basketFolder, variant }` + `SERVICE_CATALOG_GROUPS`에 분야 그룹 등록 |
+
+**복합용역(COMBINED_ADAPTERS) 연동 시 빠뜨리기 쉬운 것(2027-01-02 추가)** — `prepare<X>Item`을 새로 짤 때:
+- 각 row에 `적용배율`뿐 아니라 `환산계수`·`보정계수`도 그대로 실어서 반환한다(calc.js가 이미 분리해서 계산해주는 값을 자기 편의대로 다시 곱쳐서 `적용배율` 하나로만 뭉개버리지 않는다) — 안 그러면 `buildCombinedExcel`이 그 품목에서만 분리 표기를 못 쓴다.
+- 그 바구니의 `*_SCHEDULE_CATEGORIES`/`*_SCHEDULE_WEIGHTS`가 **variant 없는 단일 상수**면 `index.js`의 `COMBINED_SCHEDULE_PROFILES`(`buildCombinedDirective` 바로 위)에 `<바구니키>: { categories, weights }`로 등록한다 — 등록을 빠뜨리면 복합 예정공정표에서 그 바구니 고유 중구분 대신 공용 4단계("조사/계획/설계/성과품작성")로 조용히 대체된다. (variant별로 배열이 갈리는 바구니는 이 표 구조로 아직 등록 불가 — 장기 과제로 남겨둔 상태, 새 바구니가 그런 구조라면 등록 생략하고 사용자에게 보고.)
 
 **카탈로그 그룹/품목 등록 규칙(2026-12-26 확정, 대/중/소분류 기준)**: 폴더명의 "(분야)" = 대분류를 그대로 `SERVICE_CATALOG_GROUPS`의 `label`로 쓰고, 같은 대분류에 속한 바구니는 전부 그 **하나의 label 밑에 묶는다**(기존처럼 세부 서비스명으로 잘게 쪼개지 않는다 — "농림" 하나에 농촌공간정비사업·농촌공간재구조화·산지관리가 전부 들어가는 것이 전형). 이미 같은 대분류 그룹이 있으면 새 키만 그 `keys` 배열에 추가한다. 품셈 파일(중분류) 하나가 소분류 여러 개로 갈리면(위 "대/중/소분류" 참고), **소분류 하나당 `SERVICES` 키 하나 + `keys` 배열 항목 하나**를 만든다 — 중분류 하나를 대표하는 단일 키로 묶어 문진표 안에서 내부 분기시키지 않는다. 품목 라벨은 사용자가 보자마자 바로 찾을 수 있도록 소분류명을 직접 노출한다(예: "전기설비 엔지니어링 - 전기설비진단", "전기설비 엔지니어링 - 전력계통분석").
 

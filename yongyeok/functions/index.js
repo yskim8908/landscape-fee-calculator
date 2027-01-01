@@ -7027,6 +7027,8 @@ async function prepareSimpleSewageItem(rawInput) {
     기준grades: row.grades,
     grades: criteriaResult[i].grades,
     적용배율: criteriaResult[i].적용배율,
+    환산계수: criteriaResult[i].환산계수,
+    보정계수: criteriaResult[i].보정계수,
     비고: `환산계수${row.환산계수 || "없음"}`,
   }));
   const corr = simpleSewageCalc.computeCorrectionFactors(input);
@@ -7440,6 +7442,8 @@ async function prepareLeakDetectionItem(rawInput) {
     기준grades: row.grades,
     grades: criteriaResult[i].grades,
     적용배율: criteriaResult[i].적용배율,
+    환산계수: criteriaResult[i].환산계수,
+    보정계수: criteriaResult[i].보정계수,
     비고: `환산계수${row.환산계수 || "없음"}`,
   }));
   const corr = leakDetectionCalc.computeCorrectionFactors(input);
@@ -7815,6 +7819,8 @@ async function prepareValveInspectionItem(rawInput) {
     기준grades: row.grades,
     grades: criteriaResult[i].grades,
     적용배율: criteriaResult[i].적용배율,
+    환산계수: criteriaResult[i].환산계수,
+    보정계수: criteriaResult[i].보정계수,
     비고: `환산계수${row.환산계수 || "없음"}`,
   }));
   const unitPriceItemDefs = criteriaResult.map((row, i) => ({
@@ -8195,6 +8201,8 @@ async function prepareNetworkMappingItem(rawInput) {
     기준grades: row.grades,
     grades: criteriaResult[i].grades,
     적용배율: criteriaResult[i].적용배율,
+    환산계수: criteriaResult[i].환산계수,
+    보정계수: criteriaResult[i].보정계수,
     비고: `환산계수${row.환산계수 || "없음"}`,
   }));
   const corr = networkMappingCalc.computeCorrectionFactors(input);
@@ -8592,6 +8600,8 @@ async function prepareBlockSystemPlanningItem(rawInput) {
     기준grades: row.grades,
     grades: criteriaResult[i].grades,
     적용배율: criteriaResult[i].적용배율,
+    환산계수: criteriaResult[i].환산계수,
+    보정계수: criteriaResult[i].보정계수,
     비고: `환산계수${row.환산계수 || "없음"}`,
   }));
   const corr = blockSystemPlanningCalc.computeCorrectionFactors(input);
@@ -9019,6 +9029,8 @@ async function prepareTreatmentFacilityItem(rawInput) {
     기준grades: row.grades,
     grades: criteriaResult[i].grades,
     적용배율: criteriaResult[i].적용배율,
+    환산계수: criteriaResult[i].환산계수,
+    보정계수: criteriaResult[i].보정계수,
     비고: `환산계수${row.환산계수 || "없음"}`,
   }));
   const corr = treatmentFacilityCalc.computeCorrectionFactors(input);
@@ -9458,6 +9470,8 @@ async function prepareSewerPipeItem(rawInput) {
     기준grades: row.grades,
     grades: criteriaResult[i].grades,
     적용배율: criteriaResult[i].적용배율,
+    환산계수: criteriaResult[i].환산계수,
+    보정계수: criteriaResult[i].보정계수,
     비고: `환산계수${row.환산계수 || "없음"}`,
   }));
   const corr = sewerPipeCalc.computeCorrectionFactors(input);
@@ -9505,11 +9519,12 @@ async function prepareSewerPipeItem(rawInput) {
 // 안 갈라도 된다.
 const MAX_COMBINED_ITEMS = 3;
 
-// 복합 용역 예정공정표(Ⅳ)용 공용 4단계 분해 — 품목마다 실제 세부 중구분(업무구분)은 다
-// 다르지만(상수도관망세척은 6단계, 밸브조사는 3단계 등), 그 상수들을 전부 여기로 끌어와
-// 복사해두면 원본 바구니 쪽 상수가 바뀔 때마다 여기도 같이 고쳐야 하는 "따로 노는 사본"이
-// 생긴다 — 그래서 복합 공정표는 품목 종류와 무관하게 가장 흔한 조사/계획/설계/성과품작성
-// 4단계를 모든 품목에 동일하게 적용한다(단일품목 과업지시서의 세부 공정표와는 별개).
+// 복합 용역 예정공정표(Ⅳ)의 공용 4단계 — 품목별 "진짜" 세부 중구분(LEAK_DETECTION_SCHEDULE_
+// CATEGORIES 등)은 COMBINED_SCHEDULE_PROFILES(buildCombinedDirective 바로 위, 이 파일 뒤쪽에
+// 정의 — 각 바구니 상수들이 먼저 선언돼 있어야 참조 가능해서 위치를 그렇게 잡음)가 우선 적용되고,
+// 거기 없는 바구니(variant별 객체/함수라 한 번에 못 끌어오는 것들)만 이 공용 4단계로 대체된다
+// (2027-01-02 — 예전엔 전 품목에 이 공용 4단계만 무조건 적용해서 "품목 고유 세부단계가 전혀
+// 안 보인다"는 문제가 있었음).
 const COMBINED_SCHEDULE_CATEGORIES = ["1. 조사", "2. 계획", "3. 설계", "4. 성과품 작성"];
 const COMBINED_SCHEDULE_WEIGHTS = [10, 20, 50, 20];
 
@@ -9561,17 +9576,20 @@ async function extractItemDetailSection(templatePath) {
 
 // 복합 템플릿(environment/directive.hwpx)의 Ⅲ절 전체를 "Ⅲ-1/Ⅲ-2/Ⅲ-3"로 교체할 본문을 만든다.
 // 품목 추출이 실패한 경우(extractItemDetailSection이 null)는 품목의 한 줄 설명으로 안전하게 대체.
-function buildCombinedDetailSectionXml(items, extractedByItem) {
-  const CIRCLED = ["①", "②", "③"];
+// headingStyle/bodyStyle은 buildCombinedDirective가 템플릿 자신의 안정적인 문단(Ⅲ.제목/
+// 과업기간 선언)에서 그때그때 읽어온 서식 번호다 — "9"/"8"/"34"/"35" 고정 번호 하드코딩은
+// 템플릿이 바뀌면 조용히 다른 서식(엉뚱한 글꼴·크기, 자동 글머리표 붙은 문단)으로 깨진다
+// (2027-01-02, 사용자가 복합용역 실사용 중 함초롬돋움 15~20pt로 잘못 나오는 것 발견).
+function buildCombinedDetailSectionXml(items, extractedByItem, bodyStyle, headingStyle) {
   return items.map((it, i) => {
     const extracted = extractedByItem[i];
     const headingText = `Ⅲ-${i + 1}. ${it.label} 세부 과업지시서`;
-    const heading = hwpxBodyParagraph({ paraPrIDRef: "9", styleIDRef: "8", charPrIDRef: "34", text: headingText });
+    const heading = hwpxBodyParagraph({ ...headingStyle, text: headingText });
     const bodyTexts = extracted && extracted.paragraphs.length
       ? extracted.paragraphs
       : [`(원문 세부 과업지시서를 자동으로 불러오지 못해 요약만 표시합니다) ${it.설명 || ""}`];
     const body = bodyTexts
-      .map((t) => hwpxBodyParagraph({ paraPrIDRef: "9", styleIDRef: "8", charPrIDRef: "35", text: t }))
+      .map((t) => hwpxBodyParagraph({ ...bodyStyle, text: t }))
       .join("");
     return heading + body;
   }).join("");
@@ -9671,9 +9689,9 @@ async function mergeCombinedPurpose(items, purposeTextsByItem) {
   }
 }
 
-function buildCombinedPurposeBodyXml(lines) {
+function buildCombinedPurposeBodyXml(lines, bodyStyle) {
   return lines
-    .map((t) => hwpxBodyParagraph({ paraPrIDRef: "9", styleIDRef: "8", charPrIDRef: "35", text: `  ${t}` }))
+    .map((t) => hwpxBodyParagraph({ ...bodyStyle, text: `  ${t}` }))
     .join("");
 }
 
@@ -9778,9 +9796,13 @@ async function mergeCombinedGuidelines(items, guidelineTextsByItem) {
   }
 }
 
-function buildCombinedGuidelineBodyXml(lines) {
+// "- 문장" flat bullet 대신 "2-1) 문장" 식으로 번호를 매긴다(2027-01-02, 사용자 지시) —
+// 과업범위의 "가,나" 레터링과 같은 통일감을 주면서도, 가~하(14개) 한도에 안 걸리게 이 문서
+// 안에 이미 있는 "2-1.과업별 개요"와 같은 번호 체계를 재사용한다. numPrefix는 "N.과업시
+// 일반사항" 헤딩이 실제로 몇 번인지(셸마다 다름)를 그대로 따른다.
+function buildCombinedGuidelineBodyXml(lines, bodyStyle, numPrefix) {
   const body = lines
-    .map((t) => hwpxBodyParagraph({ paraPrIDRef: "9", styleIDRef: "8", charPrIDRef: "35", text: `   - ${t}` }))
+    .map((t, i) => hwpxBodyParagraph({ ...bodyStyle, text: `   ${numPrefix}-${i + 1}) ${t}` }))
     .join("");
   return body;
 }
@@ -9828,6 +9850,8 @@ async function prepareEnvironmentItem(rawInput) {
       기준grades: row.grades,
       grades: criteriaResult[i].grades,
       적용배율: Math.round(multiplier * 1e6) / 1e6,
+      환산계수: criteriaResult[i].환산계수,
+      보정계수: criteriaResult[i].보정계수,
       비고: notes.join(" + ") || "보정 없음",
     };
   });
@@ -9924,6 +9948,8 @@ async function preparePipeCleaningItem(rawInput) {
       기준grades: row.grades,
       grades: criteriaResult[i].grades,
       적용배율: Math.round(multiplier * 1e6) / 1e6,
+      환산계수: criteriaResult[i].환산계수,
+      보정계수: criteriaResult[i].보정계수,
       비고: notes.join(" + "),
     };
   });
@@ -9964,6 +9990,8 @@ async function preparePostEiaItem(rawInput) {
     기준grades: row.grades,
     grades: criteriaResult[i].grades,
     적용배율: criteriaResult[i].적용배율,
+    환산계수: criteriaResult[i].환산계수,
+    보정계수: criteriaResult[i].보정계수,
     비고: criteriaResult[i].비고,
   }));
   const 규모표시 = postEiaCalc.formatScale(input.variant, input.scale);
@@ -10006,6 +10034,8 @@ async function prepareDfsItem(rawInput) {
     기준grades: row.grades,
     grades: criteriaResult[i].grades,
     적용배율: criteriaResult[i].적용배율,
+    환산계수: criteriaResult[i].환산계수,
+    보정계수: criteriaResult[i].보정계수,
     비고: criteriaResult[i].비고,
   }));
   const unitPriceItemDefs = criteriaResult.map((row, i) => ({
@@ -10043,6 +10073,8 @@ async function prepareWaterworksItem(rawInput) {
     기준grades: row.grades,
     grades: criteriaResult[i].grades,
     적용배율: criteriaResult[i].적용배율,
+    환산계수: criteriaResult[i].환산계수,
+    보정계수: criteriaResult[i].보정계수,
     비고: `환산계수${row.환산계수 || "없음"}`,
   }));
   const corr = waterworksCalc.computeCorrectionFactors(input);
@@ -10087,6 +10119,8 @@ async function prepareRoadItem(rawInput) {
     기준grades: row.grades,
     grades: criteriaResult[i].grades,
     적용배율: criteriaResult[i].적용배율,
+    환산계수: criteriaResult[i].환산계수,
+    보정계수: criteriaResult[i].보정계수,
     비고: criteriaResult[i].비고 || `환산계수 ${row.환산계수 || "없음"}`,
   }));
   const corr = roadCalc.computeCorrectionFactors(input.variant, input);
@@ -10125,6 +10159,8 @@ async function prepareRailwayItem(rawInput) {
     기준grades: row.grades,
     grades: criteriaResult[i].grades,
     적용배율: criteriaResult[i].적용배율,
+    환산계수: criteriaResult[i].환산계수,
+    보정계수: criteriaResult[i].보정계수,
     비고: criteriaResult[i].비고 || `환산계수 ${row.환산계수 || "없음"}`,
   }));
   const corr = railwayCalc.computeCorrectionFactors(input.variant, input);
@@ -10162,6 +10198,8 @@ async function prepareRailwayTrackItem(rawInput) {
     기준grades: row.grades,
     grades: criteriaResult[i].grades,
     적용배율: criteriaResult[i].적용배율,
+    환산계수: criteriaResult[i].환산계수,
+    보정계수: criteriaResult[i].보정계수,
     비고: criteriaResult[i].비고 || `환산계수 ${row.환산계수 || "없음"}`,
   }));
   const corr = railwayTrackCalc.computeCorrectionFactors(input.variant, input);
@@ -10208,6 +10246,8 @@ async function preparePortItem(rawInput) {
       기준grades: row.grades,
       grades: r ? r.grades : Object.fromEntries(portCalc.GRADES.map((g) => [g, 0])),
       적용배율: r ? r.적용배율 : 0,
+      환산계수: r ? r.환산계수 : 0,
+      보정계수: r ? r.보정계수 : 0,
       비고: r ? r.비고 : "해당 업무를 수행하지 않아 미적용",
     };
   });
@@ -10251,6 +10291,8 @@ async function prepareRiverItem(rawInput) {
     기준grades: row.grades,
     grades: criteriaResult[i].grades,
     적용배율: criteriaResult[i].적용배율,
+    환산계수: criteriaResult[i].환산계수,
+    보정계수: criteriaResult[i].보정계수,
     비고: criteriaResult[i].비고 || `환산계수 ${row.환산계수 || "없음"}`,
   }));
   const corr = riverCalc.computeCorrectionFactors(input.variant, input);
@@ -10288,6 +10330,8 @@ async function prepareDamItem(rawInput) {
     기준grades: row.grades,
     grades: criteriaResult[i].grades,
     적용배율: criteriaResult[i].적용배율,
+    환산계수: criteriaResult[i].환산계수,
+    보정계수: criteriaResult[i].보정계수,
     비고: criteriaResult[i].비고 || `환산계수 ${row.환산계수 || "없음"}`,
   }));
   const corr = damCalc.computeCorrectionFactors(input);
@@ -10326,6 +10370,8 @@ async function prepareLandscapeItem(rawInput) {
     기준grades: row.grades,
     grades: criteriaResult[i].grades,
     적용배율: criteriaResult[i].적용배율,
+    환산계수: criteriaResult[i].환산계수,
+    보정계수: criteriaResult[i].보정계수,
     비고: criteriaResult[i].비고,
   }));
   const unitPriceItemDefs = criteriaResult.map((row, i) => ({
@@ -10725,6 +10771,8 @@ async function prepareMountainHazardReviewItem(rawInput) {
     기준grades: row.grades,
     grades: criteriaResult[i].grades,
     적용배율: criteriaResult[i].적용배율,
+    환산계수: criteriaResult[i].환산계수,
+    보정계수: criteriaResult[i].보정계수,
     비고: `환산계수${row.환산계수 || "없음"}`,
   }));
   const unitPriceItemDefs = criteriaResult.map((row, i) => ({
@@ -11082,6 +11130,8 @@ async function prepareSmartGreenIndustrialComplexItem(rawInput) {
     기준grades: row.grades,
     grades: criteriaResult[i].grades,
     적용배율: criteriaResult[i].적용배율,
+    환산계수: criteriaResult[i].환산계수,
+    보정계수: criteriaResult[i].보정계수,
     비고: `환산계수${row.환산계수 || "없음"}`,
   }));
   const unitPriceItemDefs = criteriaResult.map((row, i) => ({
@@ -11473,6 +11523,8 @@ async function prepareRuralMaintenanceItem(rawInput) {
     기준grades: row.grades,
     grades: criteriaResult[i].grades,
     적용배율: criteriaResult[i].적용배율,
+    환산계수: criteriaResult[i].환산계수,
+    보정계수: criteriaResult[i].보정계수,
     비고: `환산계수${row.환산계수 || "없음"}`,
   }));
   const unitPriceItemDefs = criteriaResult.map((row, i) => ({
@@ -11926,6 +11978,8 @@ async function prepareRuralRestructuringItem(variant, rawInput) {
     기준grades: row.grades,
     grades: criteriaResult[i].grades,
     적용배율: criteriaResult[i].적용배율,
+    환산계수: criteriaResult[i].환산계수,
+    보정계수: criteriaResult[i].보정계수,
     비고: `환산계수${row.환산계수 || "없음"}`,
   }));
   const unitPriceItemDefs = criteriaResult.map((row, i) => ({
@@ -12377,6 +12431,8 @@ async function prepareElectricalEngineeringItem(variant, rawInput) {
     기준grades: row.grades,
     grades: criteriaResult[i].grades,
     적용배율: criteriaResult[i].적용배율,
+    환산계수: criteriaResult[i].환산계수,
+    보정계수: criteriaResult[i].보정계수,
     비고: criteriaResult[i].비고,
   }));
   const unitPriceItemDefs = criteriaResult.map((row, i) => ({
@@ -12867,6 +12923,8 @@ async function prepareInfoCommSupervisionItem(variant, rawInput) {
     기준grades: row.기준grades,
     grades: row.grades,
     적용배율: row.환산계수 * row.보정계수,
+    환산계수: row.환산계수,
+    보정계수: row.보정계수,
     비고: row.비고,
   }));
   const unitPriceItemDefs = criteriaResult.map((row, i) => ({
@@ -13714,6 +13772,8 @@ async function prepareRailwayDiagnosisPowerItem(variant, rawInput) {
     기준grades: row.grades,
     grades: criteriaResult[i].grades,
     적용배율: criteriaResult[i].적용배율,
+    환산계수: criteriaResult[i].환산계수,
+    보정계수: criteriaResult[i].보정계수,
     비고: criteriaResult[i].비고,
   }));
   const unitPriceItemDefs = criteriaResult.map((row, i) => ({
@@ -14175,6 +14235,8 @@ async function prepareRailwayDiagnosisCommItem(variant, rawInput) {
     기준grades: criteriaRows[i] ? criteriaRows[i].grades : {},
     grades: row.grades,
     적용배율: row.적용배율,
+    환산계수: row.환산계수,
+    보정계수: row.보정계수,
     비고: row.비고,
   }));
   const unitPriceItemDefs = criteriaResult.map((row, i) => ({
@@ -14277,8 +14339,17 @@ async function buildCombinedExcel({ 용역명, 발주기관명, 과업대상지,
     const LABOR_SHEET = `5-${n}.투입인원수(${item.label})`;
     const 과업별시작행 = excelLib.factorSheetTaskStartRow(item.사업조건.length, item.적용계수.length);
 
+    // 그 품목의 prepare*Item 어댑터가 환산계수·보정계수를 분리해서 줬는지로 판단한다 — 안 주는
+    // 바구니(예: traffic은 공통 α×β 하나뿐, railwayDiagnosisSignal은 품셈 자체에 보정계수 개념이
+    // 없음)는 예전처럼 "적용배율" 단일 칸으로 폴백한다(2027-01-02, 단일품목 쪽만 분리 표기가
+    // 적용돼 있고 복합용역엔 빠져있던 것을 발견해 수정).
+    const hasSplitFactors = item.rows.length > 0
+      && item.rows[0].환산계수 !== undefined && item.rows[0].보정계수 !== undefined;
+
     const factorRows = item.rows.map((r) => {
-      const entry = { 업무구분: r.업무구분, 적용배율: r.적용배율, 비고: r.비고 };
+      const entry = hasSplitFactors
+        ? { 업무구분: r.업무구분, 환산계수: r.환산계수, 보정계수: r.보정계수, 비고: r.비고 }
+        : { 업무구분: r.업무구분, 적용배율: r.적용배율, 비고: r.비고 };
       item.GRADES.forEach((g) => {
         entry[`기준_${g}`] = r.기준grades[g] || "";
         entry[`최종_${g}`] = r.grades[g] || "";
@@ -14295,13 +14366,21 @@ async function buildCombinedExcel({ 용역명, 발주기관명, 과업대상지,
       기간: r.기간,
       counts: r.기준grades,
     }));
-    laborItems.forEach((li, i) => {
-      li.적용배율 = excelLib.formulaCell(`'${FACTOR_SHEET}'!B${과업별시작행 + i}`, item.rows[i].적용배율);
-    });
+    if (hasSplitFactors) {
+      laborItems.forEach((li, i) => {
+        li.환산계수 = excelLib.formulaCell(`'${FACTOR_SHEET}'!B${과업별시작행 + i}`, item.rows[i].환산계수);
+        li.보정계수 = excelLib.formulaCell(`'${FACTOR_SHEET}'!C${과업별시작행 + i}`, item.rows[i].보정계수);
+      });
+    } else {
+      laborItems.forEach((li, i) => {
+        li.적용배율 = excelLib.formulaCell(`'${FACTOR_SHEET}'!B${과업별시작행 + i}`, item.rows[i].적용배율);
+      });
+    }
     const { rows: laborRows } = excelLib.buildLaborRows(
-      laborItems, item.GRADES, item.wageByGrade, item.SECTOR_COL, 3, item.wageKeyByGrade || {}
+      laborItems, item.GRADES, item.wageByGrade, item.SECTOR_COL, 3, item.wageKeyByGrade || {}, { splitFactors: hasSplitFactors }
     );
-    const moneyCol = excelLib.gradeColLetter(item.GRADES.length + 3);
+    const factorColCount = hasSplitFactors ? 2 : 1;
+    const moneyCol = excelLib.gradeColLetter(item.GRADES.length + 2 + factorColCount);
     const laborRange = `${moneyCol}3:${moneyCol}${2 + laborItems.length}`;
 
     const unitPriceItems = excelLib.buildUnitPriceItems(item.unitPriceItemDefs, item.wageByGrade, item.SECTOR_COL, 3, item.wageKeyByGrade || {});
@@ -14309,7 +14388,7 @@ async function buildCombinedExcel({ 용역명, 발주기관명, 과업대상지,
       `${item.label} 제출도서 인쇄비`, `${item.label} 홍보비`, `${item.label} 현장조사 경비`,
     ]);
 
-    return { ...item, FACTOR_SHEET, LABOR_SHEET, factorRows, laborRows, laborRange, unitPriceItems, directExpenseRows, 과업별시작행 };
+    return { ...item, FACTOR_SHEET, LABOR_SHEET, factorRows, laborRows, laborRange, unitPriceItems, directExpenseRows, 과업별시작행, hasSplitFactors };
   });
 
   const { rates } = statement;
@@ -14374,7 +14453,7 @@ async function buildCombinedExcel({ 용역명, 발주기관명, 과업대상지,
 
   prepared.forEach((p) => {
     const laborSheet = wb.addWorksheet(p.LABOR_SHEET);
-    excelLib.buildLaborEstimateSheet(laborSheet, { GRADES: p.GRADES, rows: p.laborRows });
+    excelLib.buildLaborEstimateSheet(laborSheet, { GRADES: p.GRADES, rows: p.laborRows, splitFactors: p.hasSplitFactors });
     if (p.referenceImages) {
       excelLib.embedReferenceImages(wb, laborSheet, {
         buffers: readCriteriaImages(p.referenceImages.basketFolder, "투입인원수_산정기준", p.referenceImages.variant),
@@ -14389,7 +14468,12 @@ async function buildCombinedExcel({ 용역명, 발주기관명, 과업대상지,
       과업별적용: {
         columns: [
           { key: "업무구분", type: "name", header: "업 무 구 분" },
-          { key: "적용배율", type: "qty", header: "적용배율" },
+          ...(p.hasSplitFactors
+            ? [
+              { key: "환산계수", type: "qty", header: "환산계수" },
+              { key: "보정계수", type: "qty", header: "보정계수" },
+            ]
+            : [{ key: "적용배율", type: "qty", header: "적용배율" }]),
           { key: "비고", type: "note", header: "비 고", width: 28 },
           ...p.GRADES.map((g) => ({ key: `기준_${g}`, type: "qty", header: `${g}\n(기준)` })),
           ...p.GRADES.map((g) => ({ key: `최종_${g}`, type: "qty", header: `${g}\n(최종)` })),
@@ -14458,10 +14542,62 @@ async function buildCombinedExcel({ 용역명, 발주기관명, 과업대상지,
 // 별도 상수(COMBINED_USABLE_WIDTH)로 분리했고, 한글 저장 과정에서 borderFill id=5(채움색)가
 // 사라지고 id=4(빈칸)도 다른 서식으로 바뀌는 동일 버그가 또 발생해 id=5/6으로 새로 복구했다.
 const COMBINED_USABLE_WIDTH = 43200;
+
+// 품목별 "진짜" 예정공정표 중구분 — 단일 품목 예정공정표가 이미 쓰고 있는 상수를 "값 복사"가
+// 아니라 "참조"로 그대로 매핑해둔다(2027-01-02). 그래서 원본 상수가 나중에 바뀌면 여기도 자동
+// 으로 따라가고, "따로 노는 사본" 문제가 없다. COMBINED_ADAPTERS 키 기준 — 여기 없는 바구니
+// (variant별 객체/함수로 구조가 달라 한 번에 못 끌어오는 것들: landscape, simpleSewage,
+// treatmentFacility, sewerPipe, ruralRestructuring 2종, electricalEngineering 2종,
+// railwayDiagnosis 6종)는 buildCombinedDirective에서 기존처럼 공용 4단계로 대체된다.
+const COMBINED_SCHEDULE_PROFILES = {
+  environment: { categories: ENVIRONMENT_SCHEDULE_CATEGORIES, weights: ENVIRONMENT_SCHEDULE_WEIGHTS },
+  traffic: { categories: TRAFFIC_SCHEDULE_CATEGORIES, weights: TRAFFIC_SCHEDULE_WEIGHTS },
+  pipecleaning: { categories: PIPECLEANING_SCHEDULE_CATEGORIES, weights: PIPECLEANING_SCHEDULE_WEIGHTS },
+  post_eia: { categories: POST_EIA_SCHEDULE_CATEGORIES, weights: POST_EIA_SCHEDULE_WEIGHTS },
+  design_safety_review: { categories: DFS_SCHEDULE_CATEGORIES, weights: DFS_SCHEDULE_WEIGHTS },
+  waterworks: { categories: WATERWORKS_SCHEDULE_CATEGORIES, weights: WATERWORKS_SCHEDULE_WEIGHTS },
+  road: { categories: ROAD_SCHEDULE_CATEGORIES, weights: ROAD_SCHEDULE_WEIGHTS },
+  railway: { categories: RAILWAY_SCHEDULE_CATEGORIES, weights: RAILWAY_SCHEDULE_WEIGHTS },
+  railwayTrack: { categories: RAILWAY_TRACK_SCHEDULE_CATEGORIES, weights: RAILWAY_TRACK_SCHEDULE_WEIGHTS },
+  port: { categories: PORT_SCHEDULE_CATEGORIES, weights: PORT_SCHEDULE_WEIGHTS },
+  river: { categories: RIVER_SCHEDULE_CATEGORIES, weights: RIVER_SCHEDULE_WEIGHTS },
+  dam: { categories: DAM_SCHEDULE_CATEGORIES, weights: DAM_SCHEDULE_WEIGHTS },
+  leakDetection: { categories: LEAK_DETECTION_SCHEDULE_CATEGORIES, weights: LEAK_DETECTION_SCHEDULE_WEIGHTS },
+  valveInspection: { categories: VALVE_INSPECTION_SCHEDULE_CATEGORIES, weights: VALVE_INSPECTION_SCHEDULE_WEIGHTS },
+  networkMapping: { categories: NETWORK_MAPPING_SCHEDULE_CATEGORIES, weights: NETWORK_MAPPING_SCHEDULE_WEIGHTS },
+  blockSystemPlanning: { categories: BLOCK_SYSTEM_PLANNING_SCHEDULE_CATEGORIES, weights: BLOCK_SYSTEM_PLANNING_SCHEDULE_WEIGHTS },
+  mountainHazardReview: { categories: MOUNTAIN_HAZARD_REVIEW_SCHEDULE_CATEGORIES, weights: MOUNTAIN_HAZARD_REVIEW_SCHEDULE_WEIGHTS },
+  smartGreenIndustrialComplex: { categories: SMART_GREEN_INDUSTRIAL_COMPLEX_SCHEDULE_CATEGORIES, weights: SMART_GREEN_INDUSTRIAL_COMPLEX_SCHEDULE_WEIGHTS },
+  ruralMaintenance: { categories: RURAL_MAINTENANCE_SCHEDULE_CATEGORIES, weights: RURAL_MAINTENANCE_SCHEDULE_WEIGHTS },
+  infoCommSupervisionGeneral: { categories: INFO_COMM_SUPERVISION_SCHEDULE_CATEGORIES, weights: INFO_COMM_SUPERVISION_SCHEDULE_WEIGHTS },
+  infoCommSupervisionApartment: { categories: INFO_COMM_SUPERVISION_SCHEDULE_CATEGORIES, weights: INFO_COMM_SUPERVISION_SCHEDULE_WEIGHTS },
+};
+
 async function buildCombinedDirective({ 용역명, 발주기관명, 과업대상지, 과업기간표시, 과업기간일수, items }) {
   const templatePath = path.join(__dirname, "serviceBlueprint", "combined", "templates", "directive.hwpx");
   const zip = await JSZip.loadAsync(fs.readFileSync(templatePath));
   const sectionNames = Object.keys(zip.files).filter((n) => /^Contents\/section\d+\.xml$/i.test(n));
+
+  // AI/코드가 새로 삽입하는 모든 문단의 서식 번호는 하드코딩하지 않고, 템플릿 자신의 안정적인
+  // 문단에서 그때그때 읽어온다(2027-01-02) — "과업기간" 선언 문단(항상 존재, 절대 안 건드림)을
+  // 본문 서식 기준으로, "Ⅲ." 제목 문단을 소제목 서식 기준으로 삼는다. 번호를 고정해두면 템플릿이
+  // 바뀔 때마다 조용히 다른 서식(엉뚱한 글꼴·크기, 자동 글머리표가 붙은 문단 등)으로 깨진다 —
+  // 실제로 사용자가 만든 새 템플릿에서 "9"/"8"/"34"/"35" 번호가 전혀 다른 뜻으로 바뀌어 있었다.
+  const firstSectionXml = await zip.file(sectionNames[0]).async("string");
+  const firstSectionParagraphs = extractEditableParagraphs(firstSectionXml, { minLength: 0 });
+  const styleFromParagraph = (p, fallback) => (p
+    ? {
+      paraPrIDRef: (p.xml.match(/paraPrIDRef="(\d+)"/) || [, fallback.paraPrIDRef])[1],
+      styleIDRef: (p.xml.match(/styleIDRef="(\d+)"/) || [, fallback.styleIDRef])[1],
+      charPrIDRef: (p.xml.match(/charPrIDRef="(\d+)"/) || [, fallback.charPrIDRef])[1],
+    }
+    : fallback);
+  const periodAnchor = findParagraphContaining(firstSectionXml, "{{과업기간}}");
+  const bodyStyle = styleFromParagraph(periodAnchor, { paraPrIDRef: "9", styleIDRef: "8", charPrIDRef: "35" });
+  const detailHeadingAnchor = findLastParagraphMatching(firstSectionParagraphs, /^Ⅲ[.\s]/);
+  const headingStyle = styleFromParagraph(detailHeadingAnchor, { paraPrIDRef: "9", styleIDRef: "8", charPrIDRef: "34" });
+  const guidelineHeadingAnchor = findLastParagraphMatching(firstSectionParagraphs, /과업시\s*일반사항/);
+  const guidelineNumPrefix = (guidelineHeadingAnchor && guidelineHeadingAnchor.text.match(/^\s*(\d+)\./) || [, "2"])[1];
 
   const today = new Date().toISOString().slice(0, 10);
   const valueByToken = {
@@ -14480,7 +14616,7 @@ async function buildCombinedDirective({ 용역명, 발주기관명, 과업대상
       resolveItemDirectiveTemplatePath(it.referenceImages.basketFolder, it.referenceImages.variant)
     ))
   );
-  const detailSectionXml = buildCombinedDetailSectionXml(items, detailExtractions);
+  const detailSectionXml = buildCombinedDetailSectionXml(items, detailExtractions, bodyStyle, headingStyle);
 
   // Ⅰ절 "3.과업목적"도 같은 순서로 품목 원본을 뽑아 AI로 5줄 이내 병합(근거 법령·조항은 전부
   // 보존) — 실패하면 null이 와서 품목별로 그대로 나열하는 결정론적 대체본을 쓴다(사용자 지시,
@@ -14492,7 +14628,7 @@ async function buildCombinedDirective({ 용역명, 발주기관명, 과업대상
   );
   const mergedPurpose = await mergeCombinedPurpose(items, purposeExtractions);
   const purposeLines = mergedPurpose || items.map((it, i) => `【${it.label}】 ${purposeExtractions[i] || it.설명 || ""}`);
-  const purposeBodyXml = buildCombinedPurposeBodyXml(purposeLines);
+  const purposeBodyXml = buildCombinedPurposeBodyXml(purposeLines, bodyStyle);
 
   // "N. 과업시 일반사항"부터 Ⅱ절 끝까지(일반지침·세부지침·보험가입·안전관리·환경관리·민원관리·
   // 하도급관리·품질관리·저작권및보안)도 같은 순서로 품목 원본을 뽑아 AI로 한 번에 병합 — 실패하면
@@ -14508,14 +14644,22 @@ async function buildCombinedDirective({ 용역명, 발주기관명, 과업대상
     const texts = guidelineExtractions[i];
     return texts && texts.length ? [`【${it.label}】`, ...texts] : [`【${it.label}】 ${it.설명 || ""}`];
   });
-  const guidelineBodyXml = buildCombinedGuidelineBodyXml(guidelineLines);
+  const guidelineBodyXml = buildCombinedGuidelineBodyXml(guidelineLines, bodyStyle, guidelineNumPrefix);
 
   let scheduleTableXml = "";
   if (Number.isFinite(과업기간일수) && 과업기간일수 > 0) {
     ({ xml: scheduleTableXml } = scheduleTableLib.buildMultiScheduleTableXml({
-      groups: items.map((it) => ({ label: it.label, categories: COMBINED_SCHEDULE_CATEGORIES, weights: COMBINED_SCHEDULE_WEIGHTS })),
+      groups: items.map((it) => {
+        const profile = COMBINED_SCHEDULE_PROFILES[it.key];
+        return {
+          label: it.label,
+          categories: profile ? profile.categories : COMBINED_SCHEDULE_CATEGORIES,
+          weights: profile ? profile.weights : COMBINED_SCHEDULE_WEIGHTS,
+        };
+      }),
       totalDays: 과업기간일수,
       usableWidth: COMBINED_USABLE_WIDTH,
+      labelWidth: 15000, // 품목 이름을 첫 줄 라벨에 같이 적다 보니 기존 기본값(9000)보다 넓혀야 함.
       // combined 전용 템플릿 한글 수동편집으로 id=5(채움색)가 사라지고 id=4(빈칸)도 다른 서식으로
       // 바뀌어, 기존 id=4/5 정의를 5/6으로 새로 추가해 복구했다(기존 id=4는 건드리지 않음).
       emptyBorderFillIDRef: "5",
