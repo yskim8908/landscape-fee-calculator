@@ -80,8 +80,14 @@ function readCriteriaImages(basketFolder, category, variant) {
 }
 
 // 이미 들어간 표 내용 바로 옆(인쇄 영역 밖)에서 이미지를 시작하기 위한 여유 열.
+// "5.투입인원수 산정"·"6.보정계수·환산계수 산출"(복합용역의 "5-N.투입인원수(라벨)"·
+// "6-N.환산계수(라벨)" 포함 — excelLib.isLaborOrFactorSheet 참고)은 표 끝(인쇄 영역 경계)과
+// 근거 이미지가 멀찍이 떨어져 보인다는 지적이라 여유 없이 바로 붙인다. 다른 탭은 기존 간격
+// (+3)을 유지한다(2027-01-02 사용자 보고).
 function nextFreeCol(ws) {
-  return ((ws.lastColumn && ws.lastColumn.number) || 1) + 3;
+  const lastCol = (ws.lastColumn && ws.lastColumn.number) || 1;
+  const gap = excelLib.isLaborOrFactorSheet(ws.name) ? 0 : 3;
+  return lastCol + gap;
 }
 
 // XML 텍스트 안에 값을 삽입할 때 특수문자가 태그로 오인되지 않도록 이스케이프
@@ -1556,8 +1562,9 @@ async function buildEnvironmentExcel({
     totalColumns: [],
   });
   // 인쇄 영역(파란 테두리) 바로 옆 열에 노임단가의 근거가 된 협회 공표문을 이미지로 붙여넣는다
-  // — 인쇄 영역 밖이라 출력에는 안 나오고 화면에서만 참고용으로 보인다(2026-12-06).
-  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 10, row: 0, width: 480, height: 679 });
+  // — 인쇄 영역 밖이라 출력에는 안 나오고 화면에서만 참고용으로 보인다(2026-12-06). 표(직종명
+  // +7개 분야, H열까지) 바로 옆 I열에 붙여서 인쇄 영역 경계와 바로 닿게 한다(2027-01-02).
+  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 8, row: 0, width: 480, height: 679 });
 
   excelLib.buildEngineeringInsuranceSheet(wb.addWorksheet(INSURANCE_SHEET), { 견적액: 손해공제비기본값 });
 
@@ -1907,8 +1914,9 @@ async function buildTrafficExcel({
     totalColumns: [],
   });
   // 인쇄 영역(파란 테두리) 바로 옆 열에 노임단가의 근거가 된 협회 공표문을 이미지로 붙여넣는다
-  // — 인쇄 영역 밖이라 출력에는 안 나오고 화면에서만 참고용으로 보인다(2026-12-06).
-  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 10, row: 0, width: 480, height: 679 });
+  // — 인쇄 영역 밖이라 출력에는 안 나오고 화면에서만 참고용으로 보인다(2026-12-06). 표(직종명
+  // +7개 분야, H열까지) 바로 옆 I열에 붙여서 인쇄 영역 경계와 바로 닿게 한다(2027-01-02).
+  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 8, row: 0, width: 480, height: 679 });
 
   excelLib.buildEngineeringInsuranceSheet(wb.addWorksheet(INSURANCE_SHEET), { 견적액: 손해공제비기본값 });
 
@@ -2305,8 +2313,9 @@ async function buildPipeCleaningExcel({
     totalColumns: [],
   });
   // 인쇄 영역(파란 테두리) 바로 옆 열에 노임단가의 근거가 된 협회 공표문을 이미지로 붙여넣는다
-  // — 인쇄 영역 밖이라 출력에는 안 나오고 화면에서만 참고용으로 보인다(2026-12-06).
-  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 10, row: 0, width: 480, height: 679 });
+  // — 인쇄 영역 밖이라 출력에는 안 나오고 화면에서만 참고용으로 보인다(2026-12-06). 표(직종명
+  // +7개 분야, H열까지) 바로 옆 I열에 붙여서 인쇄 영역 경계와 바로 닿게 한다(2027-01-02).
+  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 8, row: 0, width: 480, height: 679 });
 
   excelLib.buildEngineeringInsuranceSheet(wb.addWorksheet(INSURANCE_SHEET), { 견적액: 손해공제비기본값 });
 
@@ -2733,7 +2742,10 @@ async function buildPostEiaExcel({
     rows: wageTable,
     totalColumns: [],
   });
-  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 10, row: 0, width: 480, height: 679 });
+  // 표(직종명+7개 분야, H열까지) 바로 옆 I열에 붙인다 — 인쇄 영역도 이 이미지까지 포함하도록
+  // L열까지 넓혀뒀다(excelReportLibrary.js의 applyCleanPrintFrame, "8.노임단가" 전용 여유 4칸
+  // 참고, 2027-01-02 사용자 보고).
+  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 8, row: 0, width: 480, height: 679 });
 
   excelLib.buildEngineeringInsuranceSheet(wb.addWorksheet(POST_EIA_INSURANCE_SHEET), { 견적액: 손해공제비기본값 });
 
@@ -3096,7 +3108,10 @@ async function buildDfsExcel({
     rows: wageTable,
     totalColumns: [],
   });
-  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 10, row: 0, width: 480, height: 679 });
+  // 표(직종명+7개 분야, H열까지) 바로 옆 I열에 붙인다 — 인쇄 영역도 이 이미지까지 포함하도록
+  // L열까지 넓혀뒀다(excelReportLibrary.js의 applyCleanPrintFrame, "8.노임단가" 전용 여유 4칸
+  // 참고, 2027-01-02 사용자 보고).
+  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 8, row: 0, width: 480, height: 679 });
 
   excelLib.buildEngineeringInsuranceSheet(wb.addWorksheet(DFS_INSURANCE_SHEET), { 견적액: 손해공제비기본값 });
 
@@ -3518,7 +3533,10 @@ async function buildWaterworksExcel({
     rows: wageTable,
     totalColumns: [],
   });
-  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 10, row: 0, width: 480, height: 679 });
+  // 표(직종명+7개 분야, H열까지) 바로 옆 I열에 붙인다 — 인쇄 영역도 이 이미지까지 포함하도록
+  // L열까지 넓혀뒀다(excelReportLibrary.js의 applyCleanPrintFrame, "8.노임단가" 전용 여유 4칸
+  // 참고, 2027-01-02 사용자 보고).
+  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 8, row: 0, width: 480, height: 679 });
 
   excelLib.buildEngineeringInsuranceSheet(wb.addWorksheet(WATERWORKS_INSURANCE_SHEET), { 견적액: 손해공제비기본값 });
 
@@ -3959,7 +3977,10 @@ async function buildRoadExcel({
     rows: wageTable,
     totalColumns: [],
   });
-  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 10, row: 0, width: 480, height: 679 });
+  // 표(직종명+7개 분야, H열까지) 바로 옆 I열에 붙인다 — 인쇄 영역도 이 이미지까지 포함하도록
+  // L열까지 넓혀뒀다(excelReportLibrary.js의 applyCleanPrintFrame, "8.노임단가" 전용 여유 4칸
+  // 참고, 2027-01-02 사용자 보고).
+  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 8, row: 0, width: 480, height: 679 });
 
   excelLib.buildEngineeringInsuranceSheet(wb.addWorksheet(ROAD_INSURANCE_SHEET), { 견적액: 손해공제비기본값 });
 
@@ -4363,7 +4384,10 @@ async function buildLandscapeExcel({
     rows: wageTable,
     totalColumns: [],
   });
-  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 10, row: 0, width: 480, height: 679 });
+  // 표(직종명+7개 분야, H열까지) 바로 옆 I열에 붙인다 — 인쇄 영역도 이 이미지까지 포함하도록
+  // L열까지 넓혀뒀다(excelReportLibrary.js의 applyCleanPrintFrame, "8.노임단가" 전용 여유 4칸
+  // 참고, 2027-01-02 사용자 보고).
+  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 8, row: 0, width: 480, height: 679 });
 
   excelLib.buildEngineeringInsuranceSheet(wb.addWorksheet(LANDSCAPE_INSURANCE_SHEET), { 견적액: 손해공제비기본값 });
 
@@ -4803,7 +4827,10 @@ async function buildRailwayExcel({
     rows: wageTable,
     totalColumns: [],
   });
-  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 10, row: 0, width: 480, height: 679 });
+  // 표(직종명+7개 분야, H열까지) 바로 옆 I열에 붙인다 — 인쇄 영역도 이 이미지까지 포함하도록
+  // L열까지 넓혀뒀다(excelReportLibrary.js의 applyCleanPrintFrame, "8.노임단가" 전용 여유 4칸
+  // 참고, 2027-01-02 사용자 보고).
+  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 8, row: 0, width: 480, height: 679 });
 
   excelLib.buildEngineeringInsuranceSheet(wb.addWorksheet(RAILWAY_INSURANCE_SHEET), { 견적액: 손해공제비기본값 });
 
@@ -5231,7 +5258,10 @@ async function buildRailwayTrackExcel({
     rows: wageTable,
     totalColumns: [],
   });
-  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 10, row: 0, width: 480, height: 679 });
+  // 표(직종명+7개 분야, H열까지) 바로 옆 I열에 붙인다 — 인쇄 영역도 이 이미지까지 포함하도록
+  // L열까지 넓혀뒀다(excelReportLibrary.js의 applyCleanPrintFrame, "8.노임단가" 전용 여유 4칸
+  // 참고, 2027-01-02 사용자 보고).
+  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 8, row: 0, width: 480, height: 679 });
 
   excelLib.buildEngineeringInsuranceSheet(wb.addWorksheet(RAILWAYTRACK_INSURANCE_SHEET), { 견적액: 손해공제비기본값 });
 
@@ -5670,7 +5700,10 @@ async function buildPortExcel({
     rows: wageTable,
     totalColumns: [],
   });
-  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 10, row: 0, width: 480, height: 679 });
+  // 표(직종명+7개 분야, H열까지) 바로 옆 I열에 붙인다 — 인쇄 영역도 이 이미지까지 포함하도록
+  // L열까지 넓혀뒀다(excelReportLibrary.js의 applyCleanPrintFrame, "8.노임단가" 전용 여유 4칸
+  // 참고, 2027-01-02 사용자 보고).
+  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 8, row: 0, width: 480, height: 679 });
 
   excelLib.buildEngineeringInsuranceSheet(wb.addWorksheet(PORT_INSURANCE_SHEET), { 견적액: 손해공제비기본값 });
 
@@ -6093,7 +6126,10 @@ async function buildRiverExcel({
     rows: wageTable,
     totalColumns: [],
   });
-  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 10, row: 0, width: 480, height: 679 });
+  // 표(직종명+7개 분야, H열까지) 바로 옆 I열에 붙인다 — 인쇄 영역도 이 이미지까지 포함하도록
+  // L열까지 넓혀뒀다(excelReportLibrary.js의 applyCleanPrintFrame, "8.노임단가" 전용 여유 4칸
+  // 참고, 2027-01-02 사용자 보고).
+  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 8, row: 0, width: 480, height: 679 });
 
   excelLib.buildEngineeringInsuranceSheet(wb.addWorksheet(RIVER_INSURANCE_SHEET), { 견적액: 손해공제비기본값 });
 
@@ -6489,7 +6525,10 @@ async function buildDamExcel({
     rows: wageTable,
     totalColumns: [],
   });
-  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 10, row: 0, width: 480, height: 679 });
+  // 표(직종명+7개 분야, H열까지) 바로 옆 I열에 붙인다 — 인쇄 영역도 이 이미지까지 포함하도록
+  // L열까지 넓혀뒀다(excelReportLibrary.js의 applyCleanPrintFrame, "8.노임단가" 전용 여유 4칸
+  // 참고, 2027-01-02 사용자 보고).
+  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 8, row: 0, width: 480, height: 679 });
 
   excelLib.buildEngineeringInsuranceSheet(wb.addWorksheet(DAM_INSURANCE_SHEET), { 견적액: 손해공제비기본값 });
 
@@ -6875,7 +6914,10 @@ async function buildSimpleSewageExcel({
     rows: wageTable,
     totalColumns: [],
   });
-  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 10, row: 0, width: 480, height: 679 });
+  // 표(직종명+7개 분야, H열까지) 바로 옆 I열에 붙인다 — 인쇄 영역도 이 이미지까지 포함하도록
+  // L열까지 넓혀뒀다(excelReportLibrary.js의 applyCleanPrintFrame, "8.노임단가" 전용 여유 4칸
+  // 참고, 2027-01-02 사용자 보고).
+  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 8, row: 0, width: 480, height: 679 });
 
   excelLib.buildEngineeringInsuranceSheet(wb.addWorksheet(SIMPLE_SEWAGE_INSURANCE_SHEET), { 견적액: 손해공제비기본값 });
 
@@ -7297,7 +7339,10 @@ async function buildLeakDetectionExcel({
     rows: wageTable,
     totalColumns: [],
   });
-  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 10, row: 0, width: 480, height: 679 });
+  // 표(직종명+7개 분야, H열까지) 바로 옆 I열에 붙인다 — 인쇄 영역도 이 이미지까지 포함하도록
+  // L열까지 넓혀뒀다(excelReportLibrary.js의 applyCleanPrintFrame, "8.노임단가" 전용 여유 4칸
+  // 참고, 2027-01-02 사용자 보고).
+  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 8, row: 0, width: 480, height: 679 });
 
   excelLib.buildEngineeringInsuranceSheet(wb.addWorksheet(LEAK_DETECTION_INSURANCE_SHEET), { 견적액: 손해공제비기본값 });
 
@@ -7693,7 +7738,10 @@ async function buildValveInspectionExcel({
     rows: wageTable,
     totalColumns: [],
   });
-  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 10, row: 0, width: 480, height: 679 });
+  // 표(직종명+7개 분야, H열까지) 바로 옆 I열에 붙인다 — 인쇄 영역도 이 이미지까지 포함하도록
+  // L열까지 넓혀뒀다(excelReportLibrary.js의 applyCleanPrintFrame, "8.노임단가" 전용 여유 4칸
+  // 참고, 2027-01-02 사용자 보고).
+  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 8, row: 0, width: 480, height: 679 });
 
   excelLib.buildEngineeringInsuranceSheet(wb.addWorksheet(VALVE_INSPECTION_INSURANCE_SHEET), { 견적액: 손해공제비기본값 });
 
@@ -8074,7 +8122,10 @@ async function buildNetworkMappingExcel({
     rows: wageTable,
     totalColumns: [],
   });
-  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 10, row: 0, width: 480, height: 679 });
+  // 표(직종명+7개 분야, H열까지) 바로 옆 I열에 붙인다 — 인쇄 영역도 이 이미지까지 포함하도록
+  // L열까지 넓혀뒀다(excelReportLibrary.js의 applyCleanPrintFrame, "8.노임단가" 전용 여유 4칸
+  // 참고, 2027-01-02 사용자 보고).
+  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 8, row: 0, width: 480, height: 679 });
 
   excelLib.buildEngineeringInsuranceSheet(wb.addWorksheet(NETWORK_MAPPING_INSURANCE_SHEET), { 견적액: 손해공제비기본값 });
 
@@ -8474,7 +8525,10 @@ async function buildBlockSystemPlanningExcel({
     rows: wageTable,
     totalColumns: [],
   });
-  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 10, row: 0, width: 480, height: 679 });
+  // 표(직종명+7개 분야, H열까지) 바로 옆 I열에 붙인다 — 인쇄 영역도 이 이미지까지 포함하도록
+  // L열까지 넓혀뒀다(excelReportLibrary.js의 applyCleanPrintFrame, "8.노임단가" 전용 여유 4칸
+  // 참고, 2027-01-02 사용자 보고).
+  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 8, row: 0, width: 480, height: 679 });
 
   excelLib.buildEngineeringInsuranceSheet(wb.addWorksheet(BLOCK_SYSTEM_PLANNING_INSURANCE_SHEET), { 견적액: 손해공제비기본값 });
 
@@ -8893,7 +8947,10 @@ async function buildTreatmentFacilityExcel({
     rows: wageTable,
     totalColumns: [],
   });
-  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 10, row: 0, width: 480, height: 679 });
+  // 표(직종명+7개 분야, H열까지) 바로 옆 I열에 붙인다 — 인쇄 영역도 이 이미지까지 포함하도록
+  // L열까지 넓혀뒀다(excelReportLibrary.js의 applyCleanPrintFrame, "8.노임단가" 전용 여유 4칸
+  // 참고, 2027-01-02 사용자 보고).
+  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 8, row: 0, width: 480, height: 679 });
 
   excelLib.buildEngineeringInsuranceSheet(wb.addWorksheet(TREATMENT_FACILITY_INSURANCE_SHEET), { 견적액: 손해공제비기본값 });
 
@@ -9322,7 +9379,10 @@ async function buildSewerPipeExcel({
     rows: wageTable,
     totalColumns: [],
   });
-  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 10, row: 0, width: 480, height: 679 });
+  // 표(직종명+7개 분야, H열까지) 바로 옆 I열에 붙인다 — 인쇄 영역도 이 이미지까지 포함하도록
+  // L열까지 넓혀뒀다(excelReportLibrary.js의 applyCleanPrintFrame, "8.노임단가" 전용 여유 4칸
+  // 참고, 2027-01-02 사용자 보고).
+  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 8, row: 0, width: 480, height: 679 });
 
   excelLib.buildEngineeringInsuranceSheet(wb.addWorksheet(SEWER_PIPE_INSURANCE_SHEET), { 견적액: 손해공제비기본값 });
 
@@ -10642,7 +10702,10 @@ async function buildMountainHazardReviewExcel({
     rows: wageTable,
     totalColumns: [],
   });
-  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 10, row: 0, width: 480, height: 679 });
+  // 표(직종명+7개 분야, H열까지) 바로 옆 I열에 붙인다 — 인쇄 영역도 이 이미지까지 포함하도록
+  // L열까지 넓혀뒀다(excelReportLibrary.js의 applyCleanPrintFrame, "8.노임단가" 전용 여유 4칸
+  // 참고, 2027-01-02 사용자 보고).
+  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 8, row: 0, width: 480, height: 679 });
 
   excelLib.buildEngineeringInsuranceSheet(wb.addWorksheet(MOUNTAIN_HAZARD_REVIEW_INSURANCE_SHEET), { 견적액: 손해공제비기본값 });
 
@@ -11001,7 +11064,10 @@ async function buildSmartGreenIndustrialComplexExcel({
     rows: wageTable,
     totalColumns: [],
   });
-  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 10, row: 0, width: 480, height: 679 });
+  // 표(직종명+7개 분야, H열까지) 바로 옆 I열에 붙인다 — 인쇄 영역도 이 이미지까지 포함하도록
+  // L열까지 넓혀뒀다(excelReportLibrary.js의 applyCleanPrintFrame, "8.노임단가" 전용 여유 4칸
+  // 참고, 2027-01-02 사용자 보고).
+  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 8, row: 0, width: 480, height: 679 });
 
   excelLib.buildEngineeringInsuranceSheet(wb.addWorksheet(SMART_GREEN_INDUSTRIAL_COMPLEX_INSURANCE_SHEET), { 견적액: 손해공제비기본값 });
 
@@ -11393,7 +11459,10 @@ async function buildRuralMaintenanceExcel({
     rows: wageTable,
     totalColumns: [],
   });
-  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 10, row: 0, width: 480, height: 679 });
+  // 표(직종명+7개 분야, H열까지) 바로 옆 I열에 붙인다 — 인쇄 영역도 이 이미지까지 포함하도록
+  // L열까지 넓혀뒀다(excelReportLibrary.js의 applyCleanPrintFrame, "8.노임단가" 전용 여유 4칸
+  // 참고, 2027-01-02 사용자 보고).
+  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 8, row: 0, width: 480, height: 679 });
 
   excelLib.buildEngineeringInsuranceSheet(wb.addWorksheet(RURAL_MAINTENANCE_INSURANCE_SHEET), { 견적액: 손해공제비기본값 });
 
@@ -11826,7 +11895,10 @@ async function buildRuralRestructuringExcel(variant, {
     rows: wageTable,
     totalColumns: [],
   });
-  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 10, row: 0, width: 480, height: 679 });
+  // 표(직종명+7개 분야, H열까지) 바로 옆 I열에 붙인다 — 인쇄 영역도 이 이미지까지 포함하도록
+  // L열까지 넓혀뒀다(excelReportLibrary.js의 applyCleanPrintFrame, "8.노임단가" 전용 여유 4칸
+  // 참고, 2027-01-02 사용자 보고).
+  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 8, row: 0, width: 480, height: 679 });
 
   excelLib.buildEngineeringInsuranceSheet(wb.addWorksheet(RURAL_RESTRUCTURING_INSURANCE_SHEET), { 견적액: 손해공제비기본값 });
 
@@ -12276,7 +12348,10 @@ async function buildElectricalEngineeringExcel(variant, {
     rows: wageTable,
     totalColumns: [],
   });
-  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 10, row: 0, width: 480, height: 679 });
+  // 표(직종명+7개 분야, H열까지) 바로 옆 I열에 붙인다 — 인쇄 영역도 이 이미지까지 포함하도록
+  // L열까지 넓혀뒀다(excelReportLibrary.js의 applyCleanPrintFrame, "8.노임단가" 전용 여유 4칸
+  // 참고, 2027-01-02 사용자 보고).
+  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 8, row: 0, width: 480, height: 679 });
 
   excelLib.buildEngineeringInsuranceSheet(wb.addWorksheet(ELECTRICAL_ENGINEERING_INSURANCE_SHEET), { 견적액: 손해공제비기본값 });
 
@@ -12771,7 +12846,10 @@ async function buildInfoCommSupervisionExcel(variant, {
     rows: wageTable,
     totalColumns: [],
   });
-  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 10, row: 0, width: 480, height: 679 });
+  // 표(직종명+7개 분야, H열까지) 바로 옆 I열에 붙인다 — 인쇄 영역도 이 이미지까지 포함하도록
+  // L열까지 넓혀뒀다(excelReportLibrary.js의 applyCleanPrintFrame, "8.노임단가" 전용 여유 4칸
+  // 참고, 2027-01-02 사용자 보고).
+  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 8, row: 0, width: 480, height: 679 });
 
   excelLib.buildEngineeringInsuranceSheet(wb.addWorksheet(INFO_COMM_SUPERVISION_INSURANCE_SHEET), { 견적액: 손해공제비기본값 });
 
@@ -13177,7 +13255,10 @@ async function buildRailwayDiagnosisSignalExcel(variant, {
     rows: wageTable,
     totalColumns: [],
   });
-  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 10, row: 0, width: 480, height: 679 });
+  // 표(직종명+7개 분야, H열까지) 바로 옆 I열에 붙인다 — 인쇄 영역도 이 이미지까지 포함하도록
+  // L열까지 넓혀뒀다(excelReportLibrary.js의 applyCleanPrintFrame, "8.노임단가" 전용 여유 4칸
+  // 참고, 2027-01-02 사용자 보고).
+  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 8, row: 0, width: 480, height: 679 });
 
   excelLib.buildEngineeringInsuranceSheet(wb.addWorksheet(RAILWAY_DIAGNOSIS_SIGNAL_INSURANCE_SHEET), { 견적액: 손해공제비기본값 });
 
@@ -13629,7 +13710,10 @@ async function buildRailwayDiagnosisPowerExcel(variant, {
     rows: wageTable,
     totalColumns: [],
   });
-  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 10, row: 0, width: 480, height: 679 });
+  // 표(직종명+7개 분야, H열까지) 바로 옆 I열에 붙인다 — 인쇄 영역도 이 이미지까지 포함하도록
+  // L열까지 넓혀뒀다(excelReportLibrary.js의 applyCleanPrintFrame, "8.노임단가" 전용 여유 4칸
+  // 참고, 2027-01-02 사용자 보고).
+  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 8, row: 0, width: 480, height: 679 });
 
   excelLib.buildEngineeringInsuranceSheet(wb.addWorksheet(RAILWAY_DIAGNOSIS_POWER_INSURANCE_SHEET), { 견적액: 손해공제비기본값 });
 
@@ -14091,7 +14175,10 @@ async function buildRailwayDiagnosisCommExcel(variant, {
     rows: wageTable,
     totalColumns: [],
   });
-  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 10, row: 0, width: 480, height: 679 });
+  // 표(직종명+7개 분야, H열까지) 바로 옆 I열에 붙인다 — 인쇄 영역도 이 이미지까지 포함하도록
+  // L열까지 넓혀뒀다(excelReportLibrary.js의 applyCleanPrintFrame, "8.노임단가" 전용 여유 4칸
+  // 참고, 2027-01-02 사용자 보고).
+  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 8, row: 0, width: 480, height: 679 });
 
   excelLib.buildEngineeringInsuranceSheet(wb.addWorksheet(RAILWAY_DIAGNOSIS_COMM_INSURANCE_SHEET), { 견적액: 손해공제비기본값 });
 
@@ -14520,7 +14607,10 @@ async function buildCombinedExcel({ 용역명, 발주기관명, 과업대상지,
     rows: wageTable,
     totalColumns: [],
   });
-  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 10, row: 0, width: 480, height: 679 });
+  // 표(직종명+7개 분야, H열까지) 바로 옆 I열에 붙인다 — 인쇄 영역도 이 이미지까지 포함하도록
+  // L열까지 넓혀뒀다(excelReportLibrary.js의 applyCleanPrintFrame, "8.노임단가" 전용 여유 4칸
+  // 참고, 2027-01-02 사용자 보고).
+  excelLib.embedReferenceImage(wb, wageSheet, { buffer: readWageNoticeImage(), col: 8, row: 0, width: 480, height: 679 });
 
   excelLib.buildEngineeringInsuranceSheet(wb.addWorksheet(INSURANCE_SHEET), { 견적액: 손해공제비기본값 });
 

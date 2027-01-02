@@ -1284,7 +1284,7 @@ return snap.docs.map((d) => {
 
 **`basket-builder` 스킬 보강**: (1) 4단계에 "calc.js는 환산계수·보정계수를 적용배율과 별도 필드로도 반환해야 한다"는 규칙 추가. (2) 5단계에 복합용역 연동 체크리스트(분리 필드 전달 + `COMBINED_SCHEDULE_PROFILES` 등록) 추가 — 이번에 발견한 2가지 누락이 새 바구니에서 반복되지 않도록.
 
-**배포**: `firebase deploy --only functions` 전체 재배포 완료(일부 함수가 분당 할당량 초과로 재시도 후 성공 — 최종 exit code 0, `generateCombinedDocuments`는 개별 재배포로 추가 확인). git 커밋은 진행 중(이 문서 작성 시점 기준 배포 직후).
+**배포·커밋·푸시 전부 완료**
 
 **다음 세션에서 참고할 것**:
 1. **예정공정표 중구분 12개 바구니**(landscape/simpleSewage/treatmentFacility/sewerPipe/ruralRestructuring×2/electricalEngineering×2/railwayDiagnosis×6) — `COMBINED_SCHEDULE_PROFILES`의 값을 "고정 배열"에서 "variant를 받는 함수"로 바꾸면 해결 가능(불가능한 게 아니라 이번엔 범위상 보류). 장기 과제로 명시적 보류 확정.

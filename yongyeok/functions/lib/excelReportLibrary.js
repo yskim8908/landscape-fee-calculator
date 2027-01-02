@@ -127,13 +127,13 @@ function buildSummarySheet(ws, {
   const COLSPAN = 20;
   for (let i = 1; i <= COLSPAN; i++) ws.getColumn(i).width = 6.25;
 
-  // "팀"/"부"는 2글자라 3~5글자인 다른 라벨과 세로 길이를 맞추려 중간에 빈 줄 2개를 끼워
-  // 넣은 것도 원본 그대로다 — 임의로 보기 좋게 다듬은 게 아니라 견본 파일의 실제 표현.
+  // "팀장"은 2글자라 3글자인 다른 라벨과 세로 길이를 맞추려 중간에 빈 줄 2개를 끼워 넣었다
+  // — 임의로 보기 좋게 다듬은 게 아니라 견본 파일의 실제 표현.
   const ROLES = [
     { label: "설\n계\n자", labelCol: 1 },
     { label: "심\n사\n자", labelCol: 5 },
     { label: "팀\n\n\n장", labelCol: 9 },
-    { label: "부\n\n\n장", labelCol: 13 },
+    { label: "부\n서\n장", labelCol: 13 },
   ];
   ROLES.forEach(({ label, labelCol }) => {
     const head = ws.getCell(1, labelCol);
@@ -165,10 +165,11 @@ function buildSummarySheet(ws, {
   ws.mergeCells(6, 1, 6, COLSPAN);
   ws.getRow(6).height = 23.5;
 
-  // 본문은 5번째 칸(E열)부터 — 견본처럼 좌측에 여백을 둔다. 체크박스(□/○/-)와 본문 글자를
-  // 서로 다른 칸에 둬서, 본문 글자가 옆 빈 칸으로 자연스럽게 흘러넘치게 한다(원본과 동일—
-  // 칸을 억지로 병합하지 않는다).
-  const BODY_COL = 5;
+  // 본문은 3번째 칸(C열)부터 — 체크박스(□/○/-)와 본문 글자를 서로 다른 칸에 둬서, 본문
+  // 글자가 옆 빈 칸으로 자연스럽게 흘러넘치게 한다(칸을 억지로 병합하지 않는다). 원래 E열
+  // 시작이었으나, 인쇄영역 오른쪽 끝(T열 부근)까지 거리가 짧아 사업개요처럼 긴 문장이 잘려
+  // 보이는 문제가 있어 2칸 당겼다(2027-01-02).
+  const BODY_COL = 3;
   const boxRow = (checkbox, text, r) => {
     const box = ws.getCell(r, BODY_COL);
     box.value = checkbox;
@@ -186,11 +187,25 @@ function buildSummarySheet(ws, {
   // 각 품셈이 넘기는 사업개요는 이미 "라벨 : 값" 형태로 합쳐진 문자열이라(바구니 20여 개가
   // 전부 이 형태로 호출 중), 원본 견본처럼 "개요1 / : / 값" 세 칸으로 다시 쪼개지는 않고
   // 한 칸에 그대로 보여준다 — 20개 바구니 호출부를 전부 바꾸는 건 범위 밖(2026-12-24).
+  // 복합용역처럼 품목 하나의 사업조건이 많아서 한 줄(D~T열)에 다 안 들어가는 경우, 칸 밖으로
+  // 흘러넘쳐 잘리는 대신 칸 안에서 줄바꿈되게 한다 — 그래서 셀을 D~T열로 병합하고 wrapText를
+  // 켠 뒤, 필요한 줄 수만큼 행 높이를 늘린다. 행 번호 자체(10,11,12)는 그대로 두되, 앞 항목의
+  // 행이 커지면 엑셀이 알아서 다음 행을 그만큼 아래로 내려서 그려주므로, 2번째·3번째 항목의
+  // 위치도 자동으로 따라 내려간다(2027-01-02 사용자 보고로 발견한 잘림 문제의 해결책).
+  const BODY_AVAIL_WIDTH_PX = (() => {
+    let sum = 0;
+    for (let c = BODY_COL + 1; c <= COLSPAN; c++) sum += colWidthPx(ws, c);
+    return sum;
+  })();
   사업개요.slice(0, 3).forEach((line, i) => {
-    const cell = ws.getCell(10 + i, BODY_COL + 1);
+    const r = 10 + i;
+    ws.mergeCells(r, BODY_COL + 1, r, COLSPAN);
+    const cell = ws.getCell(r, BODY_COL + 1);
     cell.value = `   ${line}`;
     applyStyle(cell, STYLE.label);
-    ws.getRow(10 + i).height = 20.1;
+    cell.alignment = { ...cell.alignment, wrapText: true };
+    const linesNeeded = Math.max(1, Math.ceil(estimateTextWidthPx(`   ${line}`) / BODY_AVAIL_WIDTH_PX));
+    ws.getRow(r).height = 20.1 * linesNeeded;
   });
   blankRow(13);
   boxRow("□", `사업기간 : ${사업기간}`, 14);
@@ -256,7 +271,10 @@ const OVERALL_COST_TABLE_COLUMNS = [
   { key: "재료비", header: "재   료   비", sub: ["단 가", "금   액"], width: [6.625, 8.625] },
   { key: "경비", header: "경   비", sub: ["단 가", "금   액"], width: [6.625, 15.625] },
   { key: "총액", header: "총     액", vmerge: true, width: 22.5 },
-  { key: "비고", header: "비고", vmerge: true, width: 5.625 },
+  // 비고 칸은 원본 견본 수치(5.625)가 너무 좁아 문구가 옆 칸(M·N열)으로 길게 흘러넘쳐 보기
+  // 안 좋았다 — 비고 칸을 넓히고, 그래도 넘치는 글자는 인쇄 영역 밖(화면 전용)으로 빠지게
+  // 했다(2027-01-02 사용자 보고, applyCleanPrintFrame의 "3.총괄" 여유 없음 처리와 세트).
+  { key: "비고", header: "비고", vmerge: true, width: 16 },
 ];
 
 // 데이터를 채우는 함수들이 "몇 번째 열인지" 몰라도 되게, 키 이름 → 열 번호 지도를 돌려준다.
@@ -417,7 +435,7 @@ function buildUnitPriceListSheet(ws, { items }) {
 // 호출하는 쪽에서 이전 블록이 끝난 다음 행을 넘겨주면 된다 — 이 함수는 "자기가 마지막으로
 // 쓴 행 번호"를 돌려준다. setColumnWidths=false로 주면 열 폭 지정을 건너뛴다(같은 시트에
 // 여러 블록을 쌓을 때, 블록마다 열 폭을 다시 지정하면 서로 덮어써 버리므로).
-function buildListSheet(ws, { title, columns, rows, totalColumns = [], totalLabel = "합 계", startRow = 1, setColumnWidths = true }) {
+function buildListSheet(ws, { title, columns, rows, totalColumns = [], totalLabel = "합 계", startRow = 1, setColumnWidths = true, rowHeight, headerRowHeight = 20 }) {
   if (setColumnWidths) {
     columns.forEach((c, i) => {
       ws.getColumn(i + 1).width = c.width ?? COLW[c.type] ?? 14;
@@ -438,13 +456,14 @@ function buildListSheet(ws, { title, columns, rows, totalColumns = [], totalLabe
     cell.value = c.header;
     applyStyle(cell, STYLE.header);
   });
-  ws.getRow(headerRow).height = 20;
+  ws.getRow(headerRow).height = headerRowHeight;
 
   const total = {};
   totalColumns.forEach((k) => (total[k] = 0));
 
   rows.forEach((row, ri) => {
     const r = firstDataRow + ri;
+    if (rowHeight) ws.getRow(r).height = rowHeight;
     columns.forEach((c, ci) => {
       const cell = ws.getCell(r, ci + 1);
       cell.value = row[c.key] ?? "";
@@ -514,7 +533,7 @@ function buildLaborEstimateSheet(ws, { GRADES, rows, splitFactors = false }) {
     title: "투 입 인 원 수   산 정",
     columns: [
       { key: "업무구분", type: "name", header: "업 무 구 분" },
-      { key: "단위", type: "unit", header: "단 위", width: 8 },
+      { key: "단위", type: "unit", header: "단 위", width: 12 }, // 기존 8 → 1.5배(2027-01-02 사용자 보고)
       ...GRADES.map((g) => ({ key: g, type: "qty", header: `${g}\n(기준치)`, width: 11 })),
       ...factorColumns,
       { key: "기간", type: "qty", header: "기간", width: 8 },
@@ -523,6 +542,12 @@ function buildLaborEstimateSheet(ws, { GRADES, rows, splitFactors = false }) {
     ],
     rows,
     totalColumns: [],
+    // 업무구분 행이 빽빽해 기술자 명단 글씨가 잘 안 보인다는 보고 — 기본 행 높이(15pt)의
+    // 1.5배로 키운다(2027-01-02). buildListSheet의 다른 호출부(7.경비 등)는 rowHeight를
+    // 안 넘기므로 영향 없음.
+    rowHeight: 22.5,
+    // 헤더 행(2번 행, 등급명 칸)도 같은 이유로 기본(20pt)의 1.5배인 30pt로 키운다(2027-01-02).
+    headerRowHeight: 30,
   });
 }
 
@@ -741,6 +766,26 @@ function buildEngineeringInsuranceSheet(
   applyFrameBorder(ws, frame, FRAME_BORDER);
 }
 
+// 단일 품목 바구니의 "5.투입인원수 산정"·"6.보정계수·환산계수 산출"과, 복합용역(최대 3개
+// 품목 결합)이 품목마다 따로 만드는 "5-N.투입인원수(라벨)"·"6-N.환산계수(라벨)"를 한 번에
+// 판정한다. applyCleanPrintFrame(인쇄영역 여유)·nextFreeCol(이미지 시작 칸, index.js)·
+// embedReferenceImages(이미지 사이 간격)가 전부 이 함수로 판정해야 복합용역도 단일 품목과
+// 같은 서식을 받는다(2027-01-02 사용자 보고 — 이름이 정확히 안 맞아 복합용역만 빠졌었음).
+function isLaborOrFactorSheet(name) {
+  return (
+    name === "5.투입인원수 산정" || name.startsWith("5-") ||
+    name === "6.보정계수·환산계수 산출" || name.startsWith("6-")
+  );
+}
+
+// "깔끔한 인쇄 범위"(아래 applyCleanPrintFrame)에서 여유 없이 표 끝에 바로 붙일 탭 판정.
+function isZeroBufferSheet(name) {
+  const FIXED_NAMES = new Set([
+    "2.갑지", "3.총괄", "4.일위대가", "7.경비", "8.노임단가", "9.엔지니어링공제비",
+  ]);
+  return FIXED_NAMES.has(name) || isLaborOrFactorSheet(name);
+}
+
 // ---- 7) "깔끔한 인쇄 범위" — 내용이 들어간 부분만 파란 테두리로 보이고 바깥은 회색으로
 // 흐려지는 효과. 이건 셀 테두리·채우기를 수동으로 입히는 게 아니라, 엑셀의 내장 기능
 // 두 가지(인쇄 영역 + 페이지 나누기 미리보기 보기모드)를 조합한 것 — 엑셀이 파일을 열 때
@@ -750,8 +795,30 @@ function buildEngineeringInsuranceSheet(
 function applyCleanPrintFrame(ws) {
   const lastRow = (ws.lastRow && ws.lastRow.number) || 1;
   const lastCol = (ws.lastColumn && ws.lastColumn.number) || 1;
-  const endCell = `${colLetter(lastCol + 2)}${lastRow + 2}`;
-  ws.pageSetup = { ...(ws.pageSetup || {}), printArea: `A1:${endCell}` };
+  // 탭마다 표가 끝나는 칸 기준으로 인쇄 영역 오른쪽 여유를 따로 둔다(기본은 2칸). 이름으로
+  // 분기하기 때문에 바구니가 달라도(도로/상수도/철도…) 탭 이름만 같으면 그대로 적용된다.
+  // 아래 탭들은 전부 "표의 마지막 칸이 곧 실제 내용의 오른쪽 끝"이라 여유 없이 바로 끝낸다 —
+  // "8.노임단가"도 근거 이미지를 인쇄 영역 밖(화면 전용, I열부터)에 두기로 해서 다른 근거
+  // 이미지 탭(5·6번)과 같은 취급으로 되돌렸다(2027-01-02 사용자 보고. 한때 이미지를 인쇄
+  // 영역 안에 넣느라 L열까지 늘렸었는데, 사용자가 "다른 탭과 마찬가지로" 화면 전용이면
+  // 된다고 정정함).
+  // "5-N.투입인원수(품목라벨)"·"6-N.환산계수(품목라벨)"는 복합용역(최대 3개 품목 결합)이
+  // 품목마다 따로 만드는 투입인원수·환산계수 탭이다 — 이름이 정확히 "5.투입인원수 산정"과
+  // 같지 않아 예전엔 이 분기를 못 타고 그대로 2칸 여유가 남아있었다(2027-01-02 사용자 보고로
+  // 발견). "5-"/"6-"로 시작하면 몇 번째 품목이든 같이 잡히게 isLaborOrFactorSheet로 판정한다.
+  const colBuffer = isZeroBufferSheet(ws.name) ? 0 : 2;
+  const endCell = `${colLetter(lastCol + colBuffer)}${lastRow + 2}`;
+  // 가로로는 반드시 한 페이지 안에 들어오게 강제한다(fitToWidth:1). 세로는 내용이 길면
+  // 여러 페이지로 넘어가도 무방하므로 제한하지 않는다(fitToHeight:0=무제한). 이게 없으면
+  // 인쇄 영역(파란 실선)은 맞게 잡혀도 엑셀 기본 배율(100%) 기준 자동 페이지 나누기(파란
+  // 점선)가 내용 중간에서 칸을 잘라버린다(2027-01-02 사용자 보고).
+  ws.pageSetup = {
+    ...(ws.pageSetup || {}),
+    printArea: `A1:${endCell}`,
+    fitToPage: true,
+    fitToWidth: 1,
+    fitToHeight: 0,
+  };
   // 기존에 frozen pane(헤더 고정) 설정이 있었다면 그대로 유지하면서 style만 추가한다 —
   // WorksheetViewFrozen도 style:"pageBreakPreview"를 같이 받을 수 있다.
   const existingView = (ws.views && ws.views[0]) || { state: "normal" };
@@ -775,6 +842,20 @@ function colWidthPx(ws, colIndex) {
   return Math.round(((256 * widthUnits + Math.floor(128 / 7)) / 256) * 7);
 }
 
+// 본문 글자(맑은 고딕 10pt)의 실제 렌더링 폭은 exceljs가 알려주지 않는다 — 글자 종류별 평균
+// 폭으로 어림잡는다(한글 13.5px, 공백 3.2px, 그 외 영문·숫자·기호 6.2px, 2027-01-02 점검 때
+// 쓴 값 그대로). 정확한 폰트 메트릭은 아니지만, "몇 줄로 줄바꿈해야 안 잘리는지" 행 높이를
+// 정하는 데는 이 정도 어림으로 충분하다.
+function estimateTextWidthPx(text) {
+  let w = 0;
+  for (const ch of String(text)) {
+    if (/[ㄱ-힝]/.test(ch)) w += 13.5;
+    else if (ch === " ") w += 3.2;
+    else w += 6.2;
+  }
+  return w;
+}
+
 // Excel 행 높이(포인트)를 픽셀로 환산(96dpi 기준 1pt=4/3px). 커스텀 행높이가 없으면 기본 15pt.
 function rowHeightPx(ws, rowNumber) {
   const r = ws.getRow(rowNumber);
@@ -787,12 +868,18 @@ function rowHeightPx(ws, rowNumber) {
 // 정한다(열 너비가 바구니마다 달라도 안전하게 동작). gapPx는 이미지 사이 여백.
 // note를 주면 이미지들(전부 height가 같다고 가정) 바로 아래 행에 한 줄짜리 안내문을 적는다 —
 // 원본 품셈표 자체의 특이사항(오기로 추정되는 표기 등)을 밝혀둘 때 쓴다.
+// "5.투입인원수 산정"(복합용역의 "5-N.투입인원수(라벨)" 포함)은 기본 여백(24px)을 쓰면 칸
+// 너비가 픽셀 단위로 딱 안 맞아 올림되면서 이미지 사이가 한 칸 정도 붕 떠 보인다는 지적이라,
+// 여백을 0으로 둔다 — 이미지 몇 장이 와도 칸 폭 올림 오차(1칸 미만)만 남아 "간격 2칸 이내"를
+// 항상 만족한다(2027-01-02 사용자 보고). "6.보정계수·환산계수 산출" 계열은 이미지 사이 간격은
+// 그대로 두고(첫 이미지가 인쇄영역에 바로 붙는 것만 고쳤다 — nextFreeCol 쪽), 여기선 손 안 댐.
 function embedReferenceImages(workbook, ws, { buffers, extension = "png", startCol, row, width, height, gapPx = 24, note }) {
+  const effectiveGapPx = (ws.name === "5.투입인원수 산정" || ws.name.startsWith("5-")) ? 0 : gapPx;
   let col = startCol;
   buffers.forEach((buffer) => {
     const imageId = workbook.addImage({ buffer, extension });
     ws.addImage(imageId, { tl: { col, row }, ext: { width, height } });
-    let remaining = width + gapPx;
+    let remaining = width + effectiveGapPx;
     while (remaining > 0) {
       col += 1;
       remaining -= colWidthPx(ws, col);
@@ -840,6 +927,7 @@ module.exports = {
   applyCleanPrintFrame,
   embedReferenceImage,
   embedReferenceImages,
+  isLaborOrFactorSheet,
   writeCostTableHeader,
   colLetter,
   WAGE_SHEET,
